@@ -6,6 +6,7 @@ here. What C2 must equal is this file's update; what the policy must beat is `re
 
     python3 scripts/c1_reach_ppo.py <reach_env binary> OUT --seed S [--updates N] [--envs E] [--model "25 numbers"]
 
+`--init` starts from a policy already trained (cancho-os train/round.sh starts a round from the one before).
 `--model` is passed to `reach_env` (a candidate joint model of the arm, five numbers a joint); without it the
 environment uses the model in cancho-robot's source.
 
@@ -37,6 +38,7 @@ ap.add_argument("--lam", type=float, default=0.95)
 ap.add_argument("--clip", type=float, default=0.2)
 ap.add_argument("--entropy", type=float, default=0.0)
 ap.add_argument("--model", default="")
+ap.add_argument("--init", default="", help="a policy.pt to start from (its policy, spread and value), not from zero")
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
 torch.manual_seed(a.seed); np.random.seed(a.seed)
@@ -86,6 +88,9 @@ pi, vf = mlp(5), mlp(1)
 with torch.no_grad():
     pi[-1].weight.mul_(0.01); pi[-1].bias.zero_()
 log_std = nn.Parameter(torch.full((5,), -0.5))
+if a.init:
+    start_from = torch.load(a.init)
+    pi.load_state_dict(start_from["pi"]); vf.load_state_dict(start_from["vf"]); log_std.data.copy_(start_from["log_std"])
 params = list(pi.parameters()) + [log_std] + list(vf.parameters())
 opt = torch.optim.Adam(params, lr=a.lr, eps=1e-5)
 count = sum(p.numel() for p in params)
