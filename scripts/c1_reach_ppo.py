@@ -4,7 +4,10 @@ to a point in the simulator. A comparison helper, never a dependency of the pack
 cancho-robot's `reach_env` program (tools/reach_env.cho), driven over a pipe, and nothing of the task is written
 here. What C2 must equal is this file's update; what the policy must beat is `reach scripted`.
 
-    python3 scripts/c1_reach_ppo.py <reach_env binary> OUT --seed S [--updates N] [--envs E]
+    python3 scripts/c1_reach_ppo.py <reach_env binary> OUT --seed S [--updates N] [--envs E] [--model "25 numbers"]
+
+`--model` is passed to `reach_env` (a candidate joint model of the arm, five numbers a joint); without it the
+environment uses the model in cancho-robot's source.
 
 Training environments are seeded from 1,000,000 + 100,000 * S on; the evaluation is the first episode of 200
 environments seeded 1, 1001 and 2001 on, the seeds cancho-robot's tests/reach_check.py scores its baselines on,
@@ -33,6 +36,7 @@ ap.add_argument("--gamma", type=float, default=0.99)
 ap.add_argument("--lam", type=float, default=0.95)
 ap.add_argument("--clip", type=float, default=0.2)
 ap.add_argument("--entropy", type=float, default=0.0)
+ap.add_argument("--model", default="")
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
 torch.manual_seed(a.seed); np.random.seed(a.seed)
@@ -46,7 +50,7 @@ class Env:
 
     def __init__(self, envs, seed):
         self.n = envs
-        self.p = subprocess.Popen([a.env, str(envs), str(seed)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.p = subprocess.Popen([a.env, str(envs), str(seed)] + a.model.split(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, bufsize=1 << 20)
         head = self.p.stdout.readline().split()
         assert head[:2] == ["envs", str(envs)] and head[3] == "8" and head[5] == "5", head

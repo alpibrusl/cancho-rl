@@ -644,4 +644,35 @@ a centimetre, and are never refused, where the scripted policy is refused some 3
 parameters, 6.1 M environment steps, 107 s of wall time, of which 80 s in the environment and its pipe: what C3 asks
 is already visible, and at this size the update is not where the time goes. Read plainly: the policy has learned the
 box the safety core allows and inverse kinematics has not. Nothing here says anything about the real arm (that is
-cancho-os's T8 and T9).
+cancho-os's T8 and T9; section 50 is a first look, open loop).
+
+## 50. C1's policy on the real arm, open loop, and one round of measure-fit-train (2026-12-09)
+
+**What was done [read].** `scripts/c1_reach_plan.py` turns a policy's simulated requests for six targets into a plan
+for cancho-os's `EPISODE.ELF` (rest pose between targets, every cycle approved by the simulator first), and the arm
+was given it open loop: the policy does not see the arm. `scripted` makes the same plan from inverse kinematics.
+cancho-robot's `tests/reach_real.py` reads where the real gripper ended. Every run on the left arm, 0 refusals.
+
+**Results [read].** On 24 held-out targets (round 1, four seeds):
+
+| policy | mean final distance on the arm | within 1 cm |
+|---|---|---|
+| PPO trained on stage 0's model | 9.2 mm | 14 / 24 |
+| PPO trained on the model refitted on reaches | **6.1 mm** | **21 / 24** |
+| scripted (inverse kinematics) | 14.8 mm | 8 / 24 |
+
+The refit (cancho-os `build/fit`, two reach runs added) puts the simulated gripper 3.7 mm from the real one where
+stage 0's model put it 5.8 mm, on runs neither fit saw. A better simulator gave a better policy on the arm: the
+first evidence for the loop.
+
+**The loop [read].** cancho-os `train/round.sh` is one round as a script: measure the policy and the scripted one;
+fit; keep the candidate only if it is closer to the arm on this round's runs and stage 0 still passes; train two
+seeds on it (`c1_reach_ppo.py --model`); keep the new policy only if it ends closer on the arm. Run again on round
+1's recorded episodes it gives the same table line; each gate was seen refusing (swapped episodes; a fit on small
+moves only).
+
+**What it does not show [derived].** Open loop is not control: the policy's success on the arm here is its
+simulated plan being followed. The two PPO rows differ in seed handling (round 1 by hand alternated the two seeds;
+the script takes the one closer in the simulator). 24 targets is a small sample; the gap between the two PPO rows
+(18 of 24 targets better) is larger than any seed-to-seed spread seen in the simulator.
+
