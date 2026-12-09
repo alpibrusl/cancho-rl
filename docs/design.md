@@ -591,3 +591,57 @@ Between the prompts of a task set and the samples file `rl pack` reads there was
 * **[measured] the check** (one iteration, `iters 1`, `every 1`, the R4 starting adapters): the step-0 held-out rate is **0.254464**, exactly the 0.254464 of the shell loop's runs (28 tasks, 224 samples; the evaluation seeds, the sampler, the grader and the rate all agree). Iteration 1 drew `round_to_ten abs_val reverse_number fizzbuzz_code` (training rate 0.4375, kept 24, grad norm 0.1682333493582765); `iterate.sh` on those tasks, seed 1001, step 1 gives the same gradient norm and **byte-identical `new.params`, `new.m` and `new.v`**. After the step the held-out rate is 0.3125 (one iteration; not a learning result: the shell loop's step-10 rate was 0.402). Log: `docs/r4/loop_check_log.jsonl`. A 40-iteration run through `rl loop` has not been done; it takes about an hour.
 * **Mistakes on the way.** None reached a run: the compiler refused each (a field named `res`, an owned buffer passed where its bytes were meant), the way it does.
 * **Not built.** The cancho initialiser of the starting adapters (Python's `qwen_ref.init_lora`); the averaging over seeds.
+
+## 49. The control track begins on cancho-robot's reach task: C0 read, C1's exit fixed before it is run (2026-12-09)
+
+**What changed since 4b [read].** cancho-robot now has a simulator (its `docs/sim.md`, PR 45): the kernel's 50 ms
+cycle through the real safety core, with each joint's lag fitted on the real left arm (cancho-os stage 0, held out at
+under half the at-once error). Its first task, `src/reach.cho`, is reset with a seed, step with five numbers of -1
+to 1, an observation of eight numbers, a reward of minus the distance left (and 0.1 less for a refused request),
+over at 120 cycles or three refusals in a row. That answers 4b's two objections to a robot instance: there is a
+simulator, and the refusal-as-feedback loop is in it (inverse kinematics is still the analytic baseline, and the
+task is still kinematic plus lag). cancho-os's `docs/training.md` makes this instance its T7, so the robot goes
+first and the AFM twin second; 4b's order is changed here, not removed.
+
+**C0, as cancho-robot measured it [read: its tests/reach_check.py, 200 environments x seeds 1, 1001, 2001].**
+`reach still` -6.8 (57 mm left, 0 within 1 cm), `push` -10.2 (101 mm), `random` -4.7 (38 mm, 2 to 4 within 1 cm),
+`scripted` (inverse kinematics every cycle) -1.45 (13 mm, 98 to 107 of 200 within 1 cm, 290 to 324 refusals);
+113,000 cycles a second on one core. A degenerate behaviour (standing still, pushing one way) earns less than
+random, which is the control analogue of R0(c).
+
+**The seam [read: cancho-robot `tools/reach_env.cho`].** A program, not a library: `reach_env <envs> <seed>`
+prints the observations, reads one line of actions for all environments, answers reward, over, rule, distance and
+the next observation, and begins an ended environment again with the next seed. Through a pipe from Python it runs
+about 84,000 environment steps a second at 256 environments. C1 uses it as it is; C2 will call `reach` in-process.
+
+**C1's exit, fixed now.** `scripts/c1_reach_ppo.py`: PPO (clip 0.2, GAE 0.95, gamma 0.99), two 64-unit tanh layers
+for the mean and the same for the value, a free log standard deviation, 256 environments x 120 cycles an update.
+Scored on the first episode of 200 environments at each of seeds 1, 1001, 2001 with the mean action, the line
+`reach` prints. **Pass**: with two training seeds, both policies' mean final distance under the scripted policy's
+(13 mm) on all three evaluation seeds. **Also reported**, not part of the pass: return, within 1 cm, refusals, wall
+time and the environment's share of it. A policy that does not beat inverse kinematics is the result, written here.
+
+**C1, measured (2026-12-09) [read: two runs of `scripts/c1_reach_ppo.py`, 200 updates of 30,720 steps, CPU,
+torch 2.15.0; cancho-robot at the branch that adds `reach_env` and the fix below].** The first two runs found a hole
+in the task before they found a policy. Seed 1 reached (8 mm left); seed 2 learned to push joints 2 to 5 to their
+least, which the safety core refuses from the rest pose (`limit.workspace`), so that three refusals ended the episode
+at its third cycle: -0.85 an episode against -1.45 for reaching, 36 mm left. Every cycle cost its distance, so ending
+early paid. C0's check against degenerate behaviour had tried standing still, pushing and random, not being refused
+on purpose. Fixed in the task, not here: an episode ended on refusals is charged the cycles it did not run as if the
+arm had stood still, and `reach jam` (that behaviour) is a fifth baseline with a check that it earns less than
+standing still, seen failing on the old task. The scripted policy's return moved from -1.45 to -2.2 with it.
+
+On the fixed task, both seeds, first episode of 200 environments at each evaluation seed, the policy's mean action:
+
+| | final, mm (seeds 1, 1001, 2001) | within 1 cm of 200 | refused | return |
+|---|---|---|---|---|
+| PPO, seed 1 | 7.7, 8.3, 8.4 | 150, 136, 132 | 0 | -1.42 to -1.47 |
+| PPO, seed 2 | 7.8, 8.6, 8.2 | 150, 138, 140 | 0 | -1.42 to -1.47 |
+| `reach scripted` | 13.0, 13.5, 12.9 | 98, 98, 107 | 290 to 324 | -2.15 to -2.22 |
+
+**C1 passes**: both policies end closer than inverse kinematics on every evaluation seed, half again as often within
+a centimetre, and are never refused, where the scripted policy is refused some 300 times in 200 episodes. 9,867
+parameters, 6.1 M environment steps, 107 s of wall time, of which 80 s in the environment and its pipe: what C3 asks
+is already visible, and at this size the update is not where the time goes. Read plainly: the policy has learned the
+box the safety core allows and inverse kinematics has not. Nothing here says anything about the real arm (that is
+cancho-os's T8 and T9).
