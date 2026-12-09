@@ -676,3 +676,19 @@ simulated plan being followed. The two PPO rows differ in seed handling (round 1
 the script takes the one closer in the simulator). 24 targets is a small sample; the gap between the two PPO rows
 (18 of 24 targets better) is larger than any seed-to-seed spread seen in the simulator.
 
+## 51. Rounds 2 and 3, a paired gate, and training on a family of models (2026-12-09)
+
+**Results [read].** cancho-os `train/round.sh` ran rounds 2 and 3 on the arm (cancho-os `docs/rounds.md`): a policy
+retrained from zero on a slower fit was worse on the arm (+1.9 mm, t +2.0); one trained further from round 1's gained
+nothing (+1.3 mm, t +0.9). Paired on the same targets, round 1's own gain was -3.0 mm at t -2.0: likely, not shown at
+24 targets. The gate is now paired (t under -2) and a round 48 targets.
+
+**Training on a family [read].** `c1_reach_ppo.py --models` shares the environments over several models, one
+`reach_env` each; `scripts/c1_family.py` makes the family (the fits, and some moved a step a joint). From round 1's
+policy, 400 updates on 8 models: on 6 models moved from the current fit that no training saw, 4.9 3.3 4.2 4.9 5.0
+3.5 mm against round 1's 6.3 3.5 4.7 5.6 5.7 3.8; from zero on the same family, 7.6 4.8 6.4 5.5 5.4 4.9 [read].
+`--init` starts from a trained policy.
+
+**What it does not show [derived].** The held-out models are drawn the way the family is, so this is robustness to
+the kind of error assumed, not to the arm's. The arm decides (round 4).
+

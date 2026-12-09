@@ -6,6 +6,8 @@ here. What C2 must equal is this file's update; what the policy must beat is `re
 
     python3 scripts/c1_reach_ppo.py <reach_env binary> OUT --seed S [--updates N] [--envs E] [--model "25 numbers"]
 
+`--models` trains on a family of models at once, the environments shared out evenly (one `reach_env` each); the
+evaluation stays on `--model`, or the source's. A policy that does well on all of them is less tied to one fit.
 `--init` starts from a policy already trained (cancho-os train/round.sh starts a round from the one before).
 `--model` is passed to `reach_env` (a candidate joint model of the arm, five numbers a joint); without it the
 environment uses the model in cancho-robot's source.
@@ -38,6 +40,7 @@ ap.add_argument("--lam", type=float, default=0.95)
 ap.add_argument("--clip", type=float, default=0.2)
 ap.add_argument("--entropy", type=float, default=0.0)
 ap.add_argument("--model", default="")
+ap.add_argument("--models", default="", help="a file of models, one a line: training is spread over them evenly")
 ap.add_argument("--init", default="", help="a policy.pt to start from (its policy, spread and value), not from zero")
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
@@ -50,9 +53,9 @@ SCALE = np.array([0.01] * 5 + [10.0] * 3, dtype=np.float32)
 class Env:
     """`reach_env <envs> <seed>` behind its pipe: whole numbers out, actions in thousandths in."""
 
-    def __init__(self, envs, seed):
+    def __init__(self, envs, seed, model=None):
         self.n = envs
-        self.p = subprocess.Popen([a.env, str(envs), str(seed)] + a.model.split(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.p = subprocess.Popen([a.env, str(envs), str(seed)] + (a.model if model is None else model).split(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, bufsize=1 << 20)
         head = self.p.stdout.readline().split()
         assert head[:2] == ["envs", str(envs)] and head[3] == "8" and head[5] == "5", head
@@ -78,6 +81,27 @@ class Env:
 
     def close(self):
         self.p.stdin.close(); assert self.p.wait() == 0
+
+
+class Family:
+    """Several `Env`, one a model, seen as one: observations and steps are concatenated in order."""
+
+    def __init__(self, envs, seed, models):
+        share = [envs // len(models) + (1 if i < envs % len(models) else 0) for i in range(len(models))]
+        self.parts = [Env(n, seed + 10000 * i, m) for i, (n, m) in enumerate(zip(share, models))]
+
+    def observed(self):
+        return np.concatenate([e.observed() for e in self.parts])
+
+    def step(self, actions):
+        out, at = [], 0
+        for e in self.parts:
+            out.append(e.step(actions[at:at + e.n])); at += e.n
+        return tuple(np.concatenate([o[k] for o in out]) for k in range(4))
+
+    def close(self):
+        for e in self.parts:
+            e.close()
 
 
 def mlp(out):
@@ -120,7 +144,11 @@ def evaluate(seed, envs=200):
                int(refused.sum())))
 
 
-env = Env(a.envs, 1000000 + 100000 * a.seed)
+if a.models:
+    family = [l.strip() for l in open(a.models) if l.strip() and not l.startswith("#")]
+    env = Family(a.envs, 1000000 + 100000 * a.seed, family)
+else:
+    env = Env(a.envs, 1000000 + 100000 * a.seed)
 T, N = a.horizon, a.envs
 log = open(os.path.join(a.out, "train.tsv"), "w")
 log.write("update\tsteps\tmean_reward\tepisodes\tmean_final_mm\trefused\tstd\tseconds\n")
