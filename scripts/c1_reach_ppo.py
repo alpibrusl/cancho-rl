@@ -9,6 +9,8 @@ here. What C2 must equal is this file's update; what the policy must beat is `re
 `--models` trains on a family of models at once, the environments shared out evenly (one `reach_env` each); the
 evaluation stays on `--model`, or the source's. A policy that does well on all of them is less tied to one fit.
 `--init` starts from a policy already trained (cancho-os train/round.sh starts a round from the one before).
+`--held` gives the policy five more inputs, the request each joint holds less its reading (cancho-os docs/policy.md,
+D8); a policy of 8 inputs given to `--init` is grown, the new weights zero.
 `--model` is passed to `reach_env` (a candidate joint model of the arm, five numbers a joint); without it the
 environment uses the model in cancho-robot's source.
 
@@ -41,6 +43,7 @@ ap.add_argument("--clip", type=float, default=0.2)
 ap.add_argument("--entropy", type=float, default=0.0)
 ap.add_argument("--model", default="")
 ap.add_argument("--models", default="", help="a file of models, one a line: training is spread over them evenly")
+ap.add_argument("--held", action="store_true", help="the policy sees the request each joint holds less its reading (13 inputs)")
 ap.add_argument("--init", default="", help="a policy.pt to start from (its policy, spread and value), not from zero")
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
@@ -104,8 +107,43 @@ class Family:
             e.close()
 
 
+REST = np.array([4.0, -101.0, 96.0, -95.0, 8.0], np.float32)                     # cancho-robot src/reach.cho
+LEAST = np.array([-3, -102, 75, -95, -20], np.float32); MOST = np.array([18, -80, 97, -74, 40], np.float32)
+
+
+class Held:
+    """An environment seen with five more numbers when `--held` (cancho-os docs/policy.md, D8): each joint's request
+    held less its reading, in degrees, scaled by 0.01. The request is tracked here as `reach.step` keeps it, from what
+    was sent and what the safety core answered: the rest pose at an episode's start, a refused request forgotten.
+    `reach_env` is not changed; the board keeps the same request."""
+
+    def __init__(self, e):
+        self.e = e; self.n = e.n if hasattr(e, "n") else sum(p.n for p in e.parts)
+        self.req = np.tile(REST, (self.n, 1))
+
+    def observed(self):
+        o = self.e.observed()
+        if not a.held:
+            return o
+        return np.concatenate([o, (self.req - o[:, :5] / 0.01) * 0.01], 1).astype(np.float32)
+
+    def step(self, actions):
+        sent = np.clip(np.rint(actions * 1000.0), -1000, 1000) / 1000.0
+        want = np.clip(self.req + sent * 4.0, LEAST, MOST)
+        r, over, rule, left = self.e.step(actions)
+        self.req = np.where((rule == 0)[:, None], want, self.req)
+        self.req[over] = REST
+        return r, over, rule, left
+
+    def close(self):
+        self.e.close()
+
+
+IN = 13 if a.held else 8
+
+
 def mlp(out):
-    return nn.Sequential(nn.Linear(8, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, out))
+    return nn.Sequential(nn.Linear(IN, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, out))
 
 
 pi, vf = mlp(5), mlp(1)
@@ -114,7 +152,13 @@ with torch.no_grad():
 log_std = nn.Parameter(torch.full((5,), -0.5))
 if a.init:
     start_from = torch.load(a.init)
-    pi.load_state_dict(start_from["pi"]); vf.load_state_dict(start_from["vf"]); log_std.data.copy_(start_from["log_std"])
+    for net, key in ((pi, "pi"), (vf, "vf")):
+        sd = dict(start_from[key])
+        if sd["0.weight"].shape[1] < IN:
+            # a policy of 8 inputs grown to 13: the new inputs' weights start at zero, so it acts as before
+            w = torch.zeros(64, IN); w[:, :sd["0.weight"].shape[1]] = sd["0.weight"]; sd["0.weight"] = w
+        net.load_state_dict(sd)
+    log_std.data.copy_(start_from["log_std"])
 params = list(pi.parameters()) + [log_std] + list(vf.parameters())
 opt = torch.optim.Adam(params, lr=a.lr, eps=1e-5)
 count = sum(p.numel() for p in params)
@@ -126,7 +170,7 @@ def dist(o):
 
 def evaluate(seed, envs=200):
     """The first episode of each of `envs` environments, the policy's mean action: the line `reach` prints."""
-    e = Env(envs, seed)
+    e = Held(Env(envs, seed))
     total = np.zeros(envs); final = np.zeros(envs); refused = np.zeros(envs, dtype=int)
     going = np.ones(envs, dtype=bool); cycles = 0
     while going.any():
@@ -146,15 +190,15 @@ def evaluate(seed, envs=200):
 
 if a.models:
     family = [l.strip() for l in open(a.models) if l.strip() and not l.startswith("#")]
-    env = Family(a.envs, 1000000 + 100000 * a.seed, family)
+    env = Held(Family(a.envs, 1000000 + 100000 * a.seed, family))
 else:
-    env = Env(a.envs, 1000000 + 100000 * a.seed)
+    env = Held(Env(a.envs, 1000000 + 100000 * a.seed))
 T, N = a.horizon, a.envs
 log = open(os.path.join(a.out, "train.tsv"), "w")
 log.write("update\tsteps\tmean_reward\tepisodes\tmean_final_mm\trefused\tstd\tseconds\n")
 start = time.time(); steps = 0; t_env = 0.0
 for u in range(1, a.updates + 1):
-    obs = np.zeros((T, N, 8), np.float32); act = np.zeros((T, N, 5), np.float32); logp = np.zeros((T, N), np.float32)
+    obs = np.zeros((T, N, IN), np.float32); act = np.zeros((T, N, 5), np.float32); logp = np.zeros((T, N), np.float32)
     rew = np.zeros((T, N), np.float32); done = np.zeros((T, N), np.float32); val = np.zeros((T + 1, N), np.float32)
     finals = []; refusals = 0
     for t in range(T):
@@ -174,7 +218,7 @@ for u in range(1, a.updates + 1):
         delta = rew[t] + a.gamma * val[t + 1] * nonterm - val[t]
         g = delta + a.gamma * a.lam * nonterm * g; adv[t] = g
     ret = adv + val[:T]
-    b_obs = torch.from_numpy(obs.reshape(-1, 8)); b_act = torch.from_numpy(act.reshape(-1, 5))
+    b_obs = torch.from_numpy(obs.reshape(-1, IN)); b_act = torch.from_numpy(act.reshape(-1, 5))
     b_logp = torch.from_numpy(logp.reshape(-1)); b_adv = torch.from_numpy(adv.reshape(-1)); b_ret = torch.from_numpy(ret.reshape(-1))
     for _ in range(a.epochs):
         perm = torch.randperm(T * N)

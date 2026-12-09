@@ -692,3 +692,14 @@ policy, 400 updates on 8 models: on 6 models moved from the current fit that no 
 **What it does not show [derived].** The held-out models are drawn the way the family is, so this is robustness to
 the kind of error assumed, not to the arm's. The arm decides (round 4).
 
+## 52. The policy closed loop on the arm, and the request held as an input (2026-12-09)
+
+**[read]** cancho-os docs/policy.md, section 5: round 1's policy run on the real arm a cycle at a time (`REACH.ELF`)
+came within 2 mm of its targets and swung away to 8-9 mm; the same weights closed loop in cancho-robot's simulator do
+the same. The arm follows a request three cycles late, and the network saw only where the joints are. `--held` gives
+it five more inputs, each joint's request held less its reading (tracked by the trainer from what it sent and the
+safety core's answers, as `reach.step` keeps it; `reach_env` unchanged). From round 1's weights, the family of eight
+models, 400 updates: 1.6 mm at the end (600 of 600 within 1 cm), against 6.5 mm for the same training without the
+inputs. A bonus near the target (5.1 mm) and a cost on moving (6.8 mm) were tried too. `c1_export.py` writes either
+shape (`policy 8` or `policy 13`). What C2 must equal now includes `Held`.
+
