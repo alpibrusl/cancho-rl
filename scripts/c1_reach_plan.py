@@ -4,7 +4,7 @@
 back to rest between them. A comparison helper, like C1's trainer: the policy is a torch file, and the plan is what
 the arm is then asked open loop, so that the real gripper can be held against the simulated one.
 
-    python3 scripts/c1_reach_plan.py <policy.pt | scripted> <reach_env> <sim_driver> <seed> <n> <five degrees: start> OUT NAME [--model "25 numbers"]
+    python3 scripts/c1_reach_plan.py <policy.pt | scripted> <reach_env> <sim_driver> <seed> <n> <five degrees: start> OUT NAME [--model "25 numbers"] [--targets-only]
 
 `scripted` is cancho-robot's scripted policy (inverse kinematics every cycle, asked of `sim_driver solve`). The
 plan is then replayed in `sim_driver` from the rest pose, and a cycle the safety core refuses there is asked again
@@ -12,7 +12,7 @@ as the cycle before it, until none is: rounding to whole degrees can put a reque
 three in a row would end the episode on the arm. Writes OUT/NAME.PLN and OUT/NAME.targets (a line a target: index,
 the cycle its requests end, the target in micrometres in the arm's frame, the distance the simulator ended at).
 """
-import argparse, os, subprocess
+import argparse, os, subprocess, sys
 import numpy as np
 
 ap = argparse.ArgumentParser()
@@ -20,6 +20,7 @@ ap.add_argument("policy"); ap.add_argument("env"); ap.add_argument("driver")
 ap.add_argument("seed", type=int); ap.add_argument("n", type=int)
 ap.add_argument("start", type=int, nargs=5); ap.add_argument("out"); ap.add_argument("name")
 ap.add_argument("--model", default="")
+ap.add_argument("--targets-only", action="store_true", help="write OUT/NAME.targets (marks and finals 0) and stop: no plan")
 a = ap.parse_args()
 
 LEAST = [-3, -102, 75, -95, -20]; MOST = [18, -80, 97, -74, 40]      # cancho-robot src/reach.cho least/most
@@ -34,7 +35,7 @@ def driver(lines):
     return out.stdout.splitlines()[len(pre):]
 
 
-if a.policy != "scripted":
+if a.policy != "scripted" and not a.targets_only:
     import torch, torch.nn as nn
 
     def mlp(o):
@@ -47,6 +48,13 @@ p = subprocess.Popen([a.env, str(n), str(a.seed)] + model, stdin=subprocess.PIPE
 p.stdout.readline()
 obs = np.array([p.stdout.readline().split() for _ in range(n)], float)
 targets = rest_at + obs[:, 5:] / 1e6
+if a.targets_only:
+    # the seed's targets alone, for a policy run closed loop on the board (cancho-os train/round.sh, REACH.ELF)
+    p.stdin.close(); p.wait()
+    with open(os.path.join(a.out, a.name + ".targets"), "w") as f:
+        for i in range(n):
+            f.write("%d\t0\t%d\t%d\t%d\t0\n" % (i, *(np.rint(targets[i] * 1e6).astype(int))))
+    sys.exit(0)
 
 
 def act(obs):
