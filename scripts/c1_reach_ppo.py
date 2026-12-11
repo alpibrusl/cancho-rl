@@ -11,6 +11,9 @@ evaluation stays on `--model`, or the source's. A policy that does well on all o
 `--init` starts from a policy already trained (cancho-os train/round.sh starts a round from the one before).
 `--held` gives the policy five more inputs, the request each joint holds less its reading (cancho-os docs/policy.md,
 D8); a policy of 8 inputs given to `--init` is grown, the new weights zero.
+`--zone basket` draws every target over the basket the arm stands in, the gripper coming down on it from above, and
+`--zone half` half there and half in stage 0's box (cancho-os docs/rounds.md, round 6; `reach_env --basket`/`--half`);
+the evaluation is drawn the same way.
 `--model` is passed to `reach_env` (a candidate joint model of the arm, five numbers a joint); without it the
 environment uses the model in cancho-robot's source.
 
@@ -21,7 +24,8 @@ run with the policy's mean action. OUT gets `train.tsv` (one line an update) and
 
 The policy is a Gaussian over five numbers of -1 to 1 (the environment clips), a mean from two hidden layers of 64
 tanh units and a log standard deviation that is a parameter of its own; the value is a separate network of the same
-shape. The observation is scaled before the networks: joints by 1/100 per degree, the offset by 10 per metre.
+shape. A basket episode begins at reach.ready, the gripper already pointing down over the basket, and `--held`
+tracks its request from there. The observation is scaled before the networks: joints by 1/100 per degree, the offset by 10 per metre.
 """
 import argparse, os, subprocess, sys, time
 import numpy as np
@@ -44,6 +48,7 @@ ap.add_argument("--entropy", type=float, default=0.0)
 ap.add_argument("--model", default="")
 ap.add_argument("--models", default="", help="a file of models, one a line: training is spread over them evenly")
 ap.add_argument("--held", action="store_true", help="the policy sees the request each joint holds less its reading (13 inputs)")
+ap.add_argument("--zone", default="stage0", choices=["stage0", "basket", "half"], help="where targets are drawn (round 6)")
 ap.add_argument("--init", default="", help="a policy.pt to start from (its policy, spread and value), not from zero")
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
@@ -58,7 +63,10 @@ class Env:
 
     def __init__(self, envs, seed, model=None):
         self.n = envs
-        self.p = subprocess.Popen([a.env, str(envs), str(seed)] + (a.model if model is None else model).split(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        # each environment's seed, as reach_env gives them: seed + i first, then the next not yet used as one ends
+        self.seeds = seed + np.arange(envs); self.following = seed + envs
+        flag = {"stage0": [], "basket": ["--basket"], "half": ["--half"]}[a.zone]
+        self.p = subprocess.Popen([a.env] + flag + [str(envs), str(seed)] + (a.model if model is None else model).split(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, bufsize=1 << 20)
         head = self.p.stdout.readline().split()
         assert head[:2] == ["envs", str(envs)] and head[3] == "8" and head[5] == "5", head
@@ -80,7 +88,15 @@ class Env:
         self.p.stdin.write(" ".join(map(str, acts.reshape(-1))) + "\n"); self.p.stdin.flush()
         rows = self._rows(12)
         self.obs = rows[:, 4:]
+        for i in np.flatnonzero(rows[:, 1] == 1):
+            self.seeds[i] = self.following; self.following += 1
         return rows[:, 0] / 1e6, rows[:, 1].astype(bool), rows[:, 2], rows[:, 3] / 1e6
+
+    def basket(self):
+        """Whether each environment's episode now has its target over the basket (and so the wider box)."""
+        if a.zone == "half":
+            return self.seeds % 2 == 1
+        return np.full(self.n, a.zone == "basket")
 
     def close(self):
         self.p.stdin.close(); assert self.p.wait() == 0
@@ -96,6 +112,9 @@ class Family:
     def observed(self):
         return np.concatenate([e.observed() for e in self.parts])
 
+    def basket(self):
+        return np.concatenate([e.basket() for e in self.parts])
+
     def step(self, actions):
         out, at = [], 0
         for e in self.parts:
@@ -108,7 +127,10 @@ class Family:
 
 
 REST = np.array([4.0, -101.0, 96.0, -95.0, 8.0], np.float32)                     # cancho-robot src/reach.cho
+READY = np.array([19.0, -59.0, 29.0, 97.0, 8.0], np.float32)                     # reach.ready: a basket episode begins there
 LEAST = np.array([-3, -102, 75, -95, -20], np.float32); MOST = np.array([18, -80, 97, -74, 40], np.float32)
+# the basket's box (src/reach.cho least_in/most_in): rest, the basket's poses and the way between
+LEAST_B = np.array([-3, -102, 0, -95, -20], np.float32); MOST_B = np.array([30, -54, 97, 100, 40], np.float32)
 
 
 class Held:
@@ -119,7 +141,7 @@ class Held:
 
     def __init__(self, e):
         self.e = e; self.n = e.n if hasattr(e, "n") else sum(p.n for p in e.parts)
-        self.req = np.tile(REST, (self.n, 1))
+        self.req = np.where(e.basket()[:, None], READY, REST)
 
     def observed(self):
         o = self.e.observed()
@@ -129,10 +151,11 @@ class Held:
 
     def step(self, actions):
         sent = np.clip(np.rint(actions * 1000.0), -1000, 1000) / 1000.0
-        want = np.clip(self.req + sent * 4.0, LEAST, MOST)
+        b = self.e.basket()[:, None]
+        want = np.clip(self.req + sent * 4.0, np.where(b, LEAST_B, LEAST), np.where(b, MOST_B, MOST))
         r, over, rule, left = self.e.step(actions)
         self.req = np.where((rule == 0)[:, None], want, self.req)
-        self.req[over] = REST
+        self.req[over] = np.where(self.e.basket()[over][:, None], READY, REST)
         return r, over, rule, left
 
     def close(self):
