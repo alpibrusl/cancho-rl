@@ -195,7 +195,7 @@ pub fn run_test[&h, &x, &c, &p, &f](heap: &!h Heap, exec: &x Exec(""), clock: &c
     cmd = buffer.append(heap, cmd, cancho);
     cmd = buffer.append(heap, cmd, " test ");
     cmd = buffer.append(heap, cmd, file);
-    cmd = buffer.append(heap, cmd, " --std --backend cranelift 2>&1\0");
+    cmd = buffer.append(heap, cmd, " --std --backend native 2>&1\0");
     var result = (1, 0, buffer.append(heap, buffer.empty(heap, 64), "could not start the compiler"));
     match process.channels() {
         process.Channels::Failed(e) => {
