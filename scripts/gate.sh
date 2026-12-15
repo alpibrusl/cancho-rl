@@ -98,7 +98,7 @@ if [ -n "${ROBOT:-}" ] && python3 -c 'import numpy' 2>/dev/null; then
     "$C" build --std "$ROBOT/tools/reach_env.cho" "$ROBOT/src/reach.cho" "$ROBOT/src/sim.cho" "$ROBOT/src/ik.cho" "$ROBOT/src/kinematics.cho" \
         "$ROBOT/src/so101.cho" "$ROBOT/src/calibration.cho" "$ROBOT/src/safety.cho" -o build/reach_env || { echo "FAIL reach_env does not build"; fail=1; }
     python3 scripts/c2_loop.py build/ppo build/reach_ppo build/reach_env > work/c2_loop.txt 2>&1 || { echo "FAIL c2_loop"; grep FAIL work/c2_loop.txt; fail=1; }
-    want=21; python3 -c 'import torch' 2>/dev/null && want=22
+    want=23; python3 -c 'import torch' 2>/dev/null && want=24
     [ "$(grep -c '^ok' work/c2_loop.txt)" = "$want" ] || { echo "FAIL c2_loop: not $want checks"; fail=1; }
 else
     echo "skip c2_loop: set ROBOT to a cancho-robot checkout (and have numpy) to run it"

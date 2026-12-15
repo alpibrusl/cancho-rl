@@ -214,6 +214,9 @@ say(got == lines and lines != want, "and on another model with the targets in th
 head = open(os.path.join(d0, "weights.txt")).read().split("\n")
 bits = [struct.unpack("<q", struct.pack("<d", v))[0] for v in P0[:net(8, 5)]]
 say(head[0] == "policy 8 64 64 5 tanh" and [int(v) for v in head[1:-1]] == bits and head[-1] == "", "weights.txt is the policy's %d weights as a float64's bits, under the line the board reads" % len(bits))
+done = run(TRAIN, "weights", os.path.join(d0, "policy.f64"), os.path.join(d, "w.txt"))
+say(done.returncode == 0 and open(os.path.join(d, "w.txt")).read() == open(os.path.join(d0, "weights.txt")).read() and run(TRAIN, "weights", os.path.join(d0, "weights.txt"), os.path.join(d, "w2.txt")).returncode == 2
+    and not os.path.exists(os.path.join(d, "w2.txt")), "`reach_ppo weights` writes that file from the parameters, and refuses a file that is not parameters")
 
 # ---- one update gone over: 13 inputs, a family of three models, from the policy above
 fam = os.path.join(d, "family.txt"); open(fam, "w").write("# three models\n%s\n%s\n%s\n" % (SOURCE, OTHER, THIRD))
@@ -297,6 +300,9 @@ else:
         "the parameters after %d epochs (%d steps of Adam, minibatches of %d in the generator's order, the last one short) are torch's in float64 to 1e-9 of how far they moved (%.2g)" % (EPOCHS, steps, MB, moved))
 want = evaluations(Pn, 13, OTHER)
 say(open(os.path.join(d1, "eval.txt")).read() == want, "the policy of 13 inputs is scored on `--model`'s model as this file scores it, byte for byte")
+done = run(TRAIN, "weights", os.path.join(d1, "policy.f64"), os.path.join(d, "w13.txt"))
+w13 = open(os.path.join(d, "w13.txt")).read() if done.returncode == 0 else ""
+say(w13 == open(os.path.join(d1, "weights.txt")).read() and w13.startswith("policy 13 64 64 5 tanh\n") and w13.count("\n") == 1 + net(13, 5), "and the policy of 13 inputs' %d weights" % net(13, 5))
 again = os.path.join(d, "d2"); os.mkdir(again); args[1] = again; run(TRAIN, *args)
 other = os.path.join(d, "d3"); os.mkdir(other); args[1] = other; args[3] = 5; run(TRAIN, *args)
 say(np.array_equal(f64(os.path.join(again, "policy.f64")), Pn) and not np.array_equal(f64(os.path.join(other, "policy.f64")), Pn), "the same command gives the same parameters, bit for bit, and another seed others")
