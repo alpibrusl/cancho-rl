@@ -83,11 +83,11 @@ else
     echo "skip adamw_check: torch is not installed"
 fi
 # `ppo`, the control track's update (lib/rl/ppo.cho, docs/design.md section 53): built always; held to torch's in float64 when torch is here
-"$C" build --std lib/rl/draw.cho lib/rl/ppo.cho lib/rl/ppo32.cho lib/rl/text.cho tools/ppo/main.cho -o build/ppo || { echo "FAIL ppo does not build"; fail=1; }
+"$C" build --std lib/rl/draw.cho lib/rl/ppo.cho lib/rl/ppo32.cho lib/rl/par.cho lib/rl/text.cho tools/ppo/main.cho -o build/ppo || { echo "FAIL ppo does not build"; fail=1; }
 ./build/ppo 2>&1 | grep -q '^ppo: the commands are' || { echo "FAIL ppo usage"; fail=1; }
 if python3 -c 'import torch' 2>/dev/null; then
     python3 scripts/c2_update.py build/ppo > work/c2_update.txt 2>&1 || { echo "FAIL c2_update"; grep FAIL work/c2_update.txt; fail=1; }
-    [ "$(grep -c '^ok' work/c2_update.txt)" = 15 ] || { echo "FAIL c2_update: not 15 checks"; fail=1; }
+    [ "$(grep -c '^ok' work/c2_update.txt)" = 17 ] || { echo "FAIL c2_update: not 17 checks"; fail=1; }
 else
     echo "skip c2_update: torch is not installed"
 fi
@@ -98,7 +98,7 @@ if [ -n "${ROBOT:-}" ] && python3 -c 'import numpy' 2>/dev/null; then
     "$C" build --std "$ROBOT/tools/reach_env.cho" "$ROBOT/src/reach.cho" "$ROBOT/src/sim.cho" "$ROBOT/src/ik.cho" "$ROBOT/src/kinematics.cho" \
         "$ROBOT/src/so101.cho" "$ROBOT/src/calibration.cho" "$ROBOT/src/safety.cho" -o build/reach_env || { echo "FAIL reach_env does not build"; fail=1; }
     python3 scripts/c2_loop.py build/ppo build/reach_ppo build/reach_env > work/c2_loop.txt 2>&1 || { echo "FAIL c2_loop"; grep FAIL work/c2_loop.txt; fail=1; }
-    want=23; python3 -c 'import torch' 2>/dev/null && want=24
+    want=24; python3 -c 'import torch' 2>/dev/null && want=25
     [ "$(grep -c '^ok' work/c2_loop.txt)" = "$want" ] || { echo "FAIL c2_loop: not $want checks"; fail=1; }
     # `reach_ppo targets` and `family` (section 56) against scripts/c1_reach_plan.py, which needs cancho-robot's sim_driver
     "$C" build --std "$ROBOT/tests/sim_driver.cho" "$ROBOT/src/sim.cho" "$ROBOT/src/ik.cho" "$ROBOT/src/kinematics.cho" \

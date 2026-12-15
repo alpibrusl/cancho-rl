@@ -6,7 +6,7 @@ edition 9;
 // scripts/c1_reach_ppo.py does with torch, in binary64 and with numbers drawn by lib/rl/draw.cho.
 //
 //     reach_ppo train OUT --seed S [--updates N] [--envs E] [--horizon T] [--epochs K] [--minibatch B] [--held]
-//                         [--model "25 numbers"] [--models FILE] [--init PARAMS] [--basket | --half] [--dump] [--f32]
+//                         [--model "25 numbers"] [--models FILE] [--init PARAMS] [--basket | --half] [--dump] [--f32] [--threads N]
 //     reach_ppo eval PARAMS [--model "25 numbers"] [--basket | --half]
 //     reach_ppo weights PARAMS OUT          the policy of PARAMS as the board reads it, the file `train` calls weights.txt
 //     reach_ppo targets SEED N OUT [--model "25 numbers"]    the targets of N environments seeded SEED and on, a line each
@@ -24,6 +24,8 @@ edition 9;
 // `--f32` trains in binary32 (lib/rl/ppo32.cho; docs/design.md section 57): the parameters, what is seen, the
 // actions drawn, the advantages and the update, as torch counts them. The files are the same, each number a binary32
 // widened, and the evaluation at the end is still binary64's on those parameters.
+// `--threads N` (1 to 8) shares each minibatch's forward passes over N threads (lib/rl/par.cho; section 59): the
+// gradient is still summed by one thread in the rows' order, so every file is the one written without it.
 //
 // The rest is C1's and fixed: the learning rate 3e-4, Adam's eps 1e-5, gamma 0.99, lambda 0.95, the clip 0.2, no
 // entropy bonus, the gradients' norm at most 0.5. An observation and a reward are rounded as `reach_env` prints them
@@ -34,6 +36,7 @@ import calibration;
 import kinematics;
 import reach;
 import rl.draw;
+import rl.par;
 import rl.ppo;
 import rl.ppo32;
 import rl.text;
@@ -54,7 +57,8 @@ fn c_parts() -> [] int { return 7; }
 fn c_zone() -> [] int { return 8; }
 fn c_dump() -> [] int { return 9; }
 fn c_single() -> [] int { return 10; }
-fn c_room() -> [] int { return 11; }
+fn c_threads() -> [] int { return 11; }
+fn c_room() -> [] int { return 12; }
 
 fn most_parts() -> [] int {
     return 64;
@@ -371,7 +375,7 @@ fn rollout[&c, &pa, &r, &t, &w, &f, &q, &m, &n, &g, &sp, &st](cfg: &c [int], par
 
 // The epochs of one update: the rows in an order drawn, a minibatch at a time, each the loss's gradient and one
 // step of Adam. Answers the number of steps Adam has taken.
-fn improve[&c, &pa, &gr, &mm, &vv, &r, &b, &o, &g](cfg: &c [int], par: &!pa [float], grad: &!gr [float], m: &!mm [float], v: &!vv [float], rows: &r [float], mb: &!b [float], order: &!o [int], rng: &!g [int], taken: int) -> [] int {
+fn improve[&c, &pa, &gr, &mm, &vv, &r, &b, &o, &g, &pl](pool: &!pl par.Pool, cfg: &c [int], par: &!pa [float], grad: &!gr [float], m: &!mm [float], v: &!vv [float], rows: &r [float], mb: &!b [float], order: &!o [int], rng: &!g [int], taken: int) -> [conc] int {
     let n_in = cfg[c_in()];
     let w = ppo.row(n_in);
     let all = cfg[c_horizon()] * cfg[c_envs()];
@@ -402,6 +406,12 @@ fn improve[&c, &pa, &gr, &mm, &vv, &r, &b, &o, &g](cfg: &c [int], par: &!pa [flo
                     if ppo32.loss(par, n_in, mb[0..many * w], many, 0.2, 0.0, grad, said) == 0 {
                         step = step + 1;
                         ppo32.adam(par, m, v, grad, n, step, 0.0003, 0.00001, 0.5);
+                    }
+                } else if cfg[c_threads()] > 0 {
+                    // the rows' forward passes shared out over threads (lib/rl/par.cho): the same numbers
+                    if par.loss(pool, cfg[c_threads()], par, n_in, mb[0..many * w], many, 0.2, 0.0, grad, said) == 0 {
+                        step = step + 1;
+                        ppo.adam(par, m, v, grad, n, step, 0.0003, 0.00001, 0.5);
                     }
                 } else if ppo.loss(par, n_in, mb[0..many * w], many, 0.2, 0.0, grad, said) == 0 {
                     step = step + 1;
@@ -442,7 +452,7 @@ fn fixed[&h](heap: &!h Heap, b: buffer.Buffer, x: float, places: int) -> [heap] 
 }
 
 // The training: `updates` of experience and epochs on `par`. Answers the lines of train.tsv.
-fn train[&h, &i, &k, &c, &pa, &m, &f, &d](heap: &!h Heap, io: &!i Io, clock: &k Clock, fs: &f Fs(""), dir: &d [byte], cfg: &c [int], par: &!pa [float], models: &m [int]) -> [heap, io_write, clock, fs_write("")] buffer.Buffer {
+fn train[&h, &i, &k, &c, &pa, &m, &f, &d](heap: &!h Heap, io: &!i Io, clock: &k Clock, fs: &f Fs(""), dir: &d [byte], cfg: &c [int], par: &!pa [float], models: &m [int]) -> [heap, io_write, clock, fs_write(""), conc] buffer.Buffer {
     let n_in = cfg[c_in()];
     let envs = cfg[c_envs()];
     let all = cfg[c_horizon()] * envs;
@@ -461,6 +471,7 @@ fn train[&h, &i, &k, &c, &pa, &m, &f, &d](heap: &!h Heap, io: &!i Io, clock: &k 
     var req = box_slice(heap, envs * 5, 0.0);
     var whole = box_slice(heap, envs * reach.ints(), 0);
     var order = box_slice(heap, all, 0);
+    var pool = par.pool(heap, n_in, cfg[c_minibatch()]);
     let t0 = clock_ms(clock);
     borrow mut grad as &!bg in {
     borrow mut m1 as &!b1 in {
@@ -474,6 +485,7 @@ fn train[&h, &i, &k, &c, &pa, &m, &f, &d](heap: &!h Heap, io: &!i Io, clock: &k 
     borrow mut req as &!bq in {
     borrow mut whole as &!bw in {
     borrow mut order as &!bo in {
+    borrow mut pool as &!bl in {
         region a {
             let rng = alloc_slice[a](6, 0);
             let spans = alloc_slice[a](10, 0);
@@ -519,7 +531,7 @@ fn train[&h, &i, &k, &c, &pa, &m, &f, &d](heap: &!h Heap, io: &!i Io, clock: &k 
                     }
                     buffer.drop(heap, d2);
                 }
-                taken = improve(cfg, par, contents(bg), contents(b1), contents(b2), contents(br), contents(bm), contents(bo), rng, taken);
+                taken = improve(bl, cfg, par, contents(bg), contents(b1), contents(b2), contents(br), contents(bm), contents(bo), rng, taken);
                 var spread = 0.0;
                 var j = 0;
                 while j < 5 {
@@ -569,6 +581,8 @@ fn train[&h, &i, &k, &c, &pa, &m, &f, &d](heap: &!h Heap, io: &!i Io, clock: &k 
     }
     }
     }
+    }
+    par.closed(heap, pool);
     unbox_slice(heap, grad);
     unbox_slice(heap, m1);
     unbox_slice(heap, m2);
@@ -914,7 +928,7 @@ fn family[&h, &f](heap: &!h Heap, seed: int, extra: int, fits: &f [int], given: 
     return b;
 }
 
-fn run[&h, &i, &g, &f, &k](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""), clock: &k Clock) -> [heap, io_write, err_write, args, fs_read(""), fs_write(""), file_read, clock] int {
+fn run[&h, &i, &g, &f, &k](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""), clock: &k Clock) -> [heap, io_write, err_write, args, fs_read(""), fs_write(""), file_read, clock, conc] int {
     let training = arg_count(args) >= 3 && same(arg(args, 1), "train");
     if arg_count(args) >= 5 && same(arg(args, 1), "targets") {
         let seed = whole_of(arg(args, 2));
@@ -1045,6 +1059,9 @@ fn run[&h, &i, &g, &f, &k](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(
                 if same(flag, "--minibatch") {
                     place = c_minibatch();
                 }
+                if same(flag, "--threads") {
+                    place = c_threads();
+                }
                 if same(flag, "--held") && training {
                     cfg[c_in()] = 13;
                     at = at + 1;
@@ -1119,6 +1136,8 @@ fn run[&h, &i, &g, &f, &k](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(
                     status = refuse(io, "--seed is needed, 0 to 10000");
                 } else if cfg[c_envs()] < cfg[c_parts()] || cfg[c_envs()] > 100000 || cfg[c_horizon()] < 1 || cfg[c_horizon()] > 100000 || all > 4000000 || cfg[c_minibatch()] < 2 || cfg[c_epochs()] < 1 || cfg[c_updates()] < 1 {
                     status = refuse(io, "a model has an environment at least, a minibatch two rows, an update 4,000,000 cycles at most");
+                } else if cfg[c_threads()] > par.most() || cfg[c_threads()] > 0 && cfg[c_single()] == 1 {
+                    status = refuse(io, "--threads is 0 (none) to 8, and not with --f32");
                 } else if given > cfg[c_in()] {
                     status = refuse(io, "--init is of 13 inputs: say --held");
                 }
@@ -1182,7 +1201,7 @@ fn run[&h, &i, &g, &f, &k](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(
     return status;
 }
 
-fn main(world: World) -> [] int {
+fn main(world: World) -> [conc] int {
     let Split { io, ffi, fs, heap, args, net, clock, signals, exec, tty } = split(world);
     release(tty);
     release(ffi);

@@ -1,0 +1,216 @@
+edition 12;
+
+module rl.par;
+
+// The forward passes of a minibatch shared out over threads (docs/design.md section 59). A row's two forward passes
+// (lib/rl/ppo.cho `passes`) depend on no other row, so each thread makes them for a run of rows of its own, into
+// memory of its own; `ppo.loss_given` then takes the gradient from them one row after another, as `ppo.loss` does.
+// The sums that have an order are still made in that order by one thread, so the numbers are `ppo.loss`'s to the bit,
+// whatever the number of threads.
+//
+// A thread is given one `Job`: a copy of the parameters, a copy of its rows, and room for what it leaves. Nothing is
+// shared while the threads run.
+
+import rl.ppo;
+
+pub fn most() -> [] int {
+    return 8;
+}
+
+pub res struct Job {
+    par: Box[[float]],
+    rows: Box[[float]],
+    acts: Box[[float]],
+    n_in: int,
+    many: int,
+}
+
+// A job with room for `most_rows` rows of policies of up to `most_in` inputs.
+pub fn job[&h](heap: &!h Heap, most_in: int, most_rows: int) -> [heap] Job {
+    let par = box_slice(heap, ppo.count(most_in), 0.0);
+    let rows = box_slice(heap, most_rows * ppo.row(most_in) + 1, 0.0);
+    let acts = box_slice(heap, most_rows * ppo.kept() + 1, 0.0);
+    return Job { par: par, rows: rows, acts: acts, n_in: 1, many: 0 };
+}
+
+pub fn done[&h](heap: &!h Heap, j: Job) -> [heap] int {
+    let Job { par, rows, acts, n_in, many } = j;
+    unbox_slice(heap, par);
+    unbox_slice(heap, rows);
+    unbox_slice(heap, acts);
+    return n_in + many;
+}
+
+// What a thread does: the passes of each of its rows.
+fn work[&r](j: &!r Job) -> [] int {
+    let w = ppo.row(j.n_in);
+    var i = 0;
+    while i < j.many {
+        ppo.passes(contents(j.par), j.n_in, contents(j.rows), i * w, contents(j.acts), i * ppo.kept());
+        i = i + 1;
+    }
+    return 0;
+}
+
+// The parameters and rows `from .. from + many` of the batch copied into a job. -1 when it has no room for them.
+fn load[&r, &p, &b](j: &!r Job, p: &p [float], n_in: int, batch: &b [float], from: int, many: int) -> [] int {
+    let n = ppo.count(n_in);
+    let w = ppo.row(n_in);
+    j.n_in = n_in;
+    j.many = 0;
+    if many < 1 {
+        return 0;
+    }
+    if len(contents(j.par)) < n || len(contents(j.rows)) < many * w || len(contents(j.acts)) < many * ppo.kept() {
+        return 0 - 1;
+    }
+    var i = 0;
+    while i < n {
+        contents(j.par)[i] = p[i];
+        i = i + 1;
+    }
+    i = 0;
+    while i < many * w {
+        contents(j.rows)[i] = batch[from * w + i];
+        i = i + 1;
+    }
+    j.many = many;
+    return 0;
+}
+
+// What a job left, copied to acts[from x kept() ..].
+fn unload[&r, &o](j: &r Job, acts: &!o [float], from: int) -> [] int {
+    let at = from * ppo.kept();
+    var i = 0;
+    while i < j.many * ppo.kept() {
+        acts[at + i] = contents(j.acts)[i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+// How many rows the `k`-th7 of `threads` jobs takes of `rows`, and where its rows begin: the rows in order, shared
+// as evenly as they go, the first jobs one more.
+fn share(rows: int, threads: int, k: int) -> [] int {
+    if k >= threads {
+        return 0;
+    }
+    if k < rows % threads {
+        return rows / threads + 1;
+    }
+    return rows / threads;
+}
+
+fn begins(rows: int, threads: int, k: int) -> [] int {
+    var at = 0;
+    var i = 0;
+    while i < k {
+        at = at + share(rows, threads, i);
+        i = i + 1;
+    }
+    return at;
+}
+
+// Eight jobs and the room their passes are gathered in: what a trainer keeps for its whole run.
+pub res struct Pool {
+    a: Job,
+    b: Job,
+    c: Job,
+    d: Job,
+    e: Job,
+    f: Job,
+    g: Job,
+    h: Job,
+    acts: Box[[float]],
+}
+
+// A pool for minibatches of up to `most_rows` rows of policies of up to `most_in` inputs.
+pub fn pool[&h](heap: &!h Heap, most_in: int, most_rows: int) -> [heap] Pool {
+    let a = job(heap, most_in, most_rows);
+    let b = job(heap, most_in, most_rows);
+    let c = job(heap, most_in, most_rows);
+    let d = job(heap, most_in, most_rows);
+    let e = job(heap, most_in, most_rows);
+    let f = job(heap, most_in, most_rows);
+    let g = job(heap, most_in, most_rows);
+    let h = job(heap, most_in, most_rows);
+    let acts = box_slice(heap, most_rows * ppo.kept() + 1, 0.0);
+    return Pool { a: a, b: b, c: c, d: d, e: e, f: f, g: g, h: h, acts: acts };
+}
+
+pub fn closed[&h](heap: &!h Heap, pool: Pool) -> [heap] int {
+    let Pool { a, b, c, d, e, f, g, h, acts } = pool;
+    done(heap, a);
+    done(heap, b);
+    done(heap, c);
+    done(heap, d);
+    done(heap, e);
+    done(heap, f);
+    done(heap, g);
+    done(heap, h);
+    unbox_slice(heap, acts);
+    return 0;
+}
+
+// Every row's passes into the pool's room (rows x ppo.kept() numbers), made by `threads` threads (1 to most()), a
+// job each. 0, or -1 when a job has no room; nothing is started then. Each thread is started from the pool's own
+// field: the compiler at 431f7628 has no code for a sixth thread started from a function's parameters.
+fn passes[&r, &p, &b](pool: &!r Pool, p: &p [float], n_in: int, batch: &b [float], rows: int, threads: int) -> [conc] int {
+    if threads < 1 || threads > most() || rows < 1 || len(contents(pool.acts)) < rows * ppo.kept() || len(batch) < rows * ppo.row(n_in) || len(p) < ppo.count(n_in) {
+        return 0 - 1;
+    }
+    var bad = 0;
+    bad = bad + load(pool.a, p, n_in, batch, begins(rows, threads, 0), share(rows, threads, 0));
+    bad = bad + load(pool.b, p, n_in, batch, begins(rows, threads, 1), share(rows, threads, 1));
+    bad = bad + load(pool.c, p, n_in, batch, begins(rows, threads, 2), share(rows, threads, 2));
+    bad = bad + load(pool.d, p, n_in, batch, begins(rows, threads, 3), share(rows, threads, 3));
+    bad = bad + load(pool.e, p, n_in, batch, begins(rows, threads, 4), share(rows, threads, 4));
+    bad = bad + load(pool.f, p, n_in, batch, begins(rows, threads, 5), share(rows, threads, 5));
+    bad = bad + load(pool.g, p, n_in, batch, begins(rows, threads, 6), share(rows, threads, 6));
+    bad = bad + load(pool.h, p, n_in, batch, begins(rows, threads, 7), share(rows, threads, 7));
+    if bad != 0 {
+        return 0 - 1;
+    }
+    let fn0 = work;
+    let fn1 = work;
+    let fn2 = work;
+    let fn3 = work;
+    let fn4 = work;
+    let fn5 = work;
+    let fn6 = work;
+    let fn7 = work;
+    let th0 = spawn(pool.a, fn0);
+    let th1 = spawn(pool.b, fn1);
+    let th2 = spawn(pool.c, fn2);
+    let th3 = spawn(pool.d, fn3);
+    let th4 = spawn(pool.e, fn4);
+    let th5 = spawn(pool.f, fn5);
+    let th6 = spawn(pool.g, fn6);
+    let th7 = spawn(pool.h, fn7);
+    bad = bad + join(th0);
+    bad = bad + join(th1);
+    bad = bad + join(th2);
+    bad = bad + join(th3);
+    bad = bad + join(th4);
+    bad = bad + join(th5);
+    bad = bad + join(th6);
+    bad = bad + join(th7);
+    unload(pool.a, contents(pool.acts), begins(rows, threads, 0));
+    unload(pool.b, contents(pool.acts), begins(rows, threads, 1));
+    unload(pool.c, contents(pool.acts), begins(rows, threads, 2));
+    unload(pool.d, contents(pool.acts), begins(rows, threads, 3));
+    unload(pool.e, contents(pool.acts), begins(rows, threads, 4));
+    unload(pool.f, contents(pool.acts), begins(rows, threads, 5));
+    unload(pool.g, contents(pool.acts), begins(rows, threads, 6));
+    unload(pool.h, contents(pool.acts), begins(rows, threads, 7));
+    return bad;
+}
+
+// `ppo.loss` with the rows' forward passes made by `threads` threads of the pool: the same arguments, the same
+// numbers to the bit. -1 as `ppo.loss`, or when the pool has no room for the rows.
+pub fn loss[&r, &p, &b, &g, &o](pool: &!r Pool, threads: int, p: &p [float], n_in: int, batch: &b [float], rows: int, clip: float, entropy_weight: float, grad: &!g [float], out: &!o [float]) -> [conc] int {
+    if rows < 2 || passes(pool, p, n_in, batch, rows, threads) != 0 {
+        return 0 - 1;
+    }
+    return ppo.loss_given(p, n_in, batch, rows, clip, entropy_weight, grad, out, contents(pool.acts));
+}
