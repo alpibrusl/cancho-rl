@@ -50,22 +50,70 @@ pub fn row(n_in: int) -> [] int {
     return n_in + actions() + 3;
 }
 
-// One layer: out[r] = sum over c of w[r, c] x[xo + c], in that order, then the bias, then tanh if `bent`.
+// A layer's sum with its bias, bent or not.
+fn ended(sum: float, bias: float, bent: bool) -> [] float {
+    if bent {
+        return math.tanh(sum + bias);
+    }
+    return sum + bias;
+}
+
+// One layer: out[r] = sum over c of w[r, c] x[xo + c], in that order, then the bias, then tanh if `bent`. Eight
+// outputs are summed side by side, each in its own order: a sum waits for its last addition, eight do not wait for
+// each other (docs/design.md section 58). The numbers are the ones a row at a time gives, to the bit.
 fn layer[&p, &x, &o](p: &p [float], at: int, n_in: int, n_out: int, x: &x [float], xo: int, out: &!o [float], bent: bool) -> [] int {
+    let xs = x[xo..xo + n_in];
+    let bias = p[at + n_out * n_in..at + n_out * n_in + n_out];
     var r = 0;
+    while r + 8 <= n_out {
+        let w0 = p[at + (r + 0) * n_in..at + (r + 1) * n_in];
+        let w1 = p[at + (r + 1) * n_in..at + (r + 2) * n_in];
+        let w2 = p[at + (r + 2) * n_in..at + (r + 3) * n_in];
+        let w3 = p[at + (r + 3) * n_in..at + (r + 4) * n_in];
+        let w4 = p[at + (r + 4) * n_in..at + (r + 5) * n_in];
+        let w5 = p[at + (r + 5) * n_in..at + (r + 6) * n_in];
+        let w6 = p[at + (r + 6) * n_in..at + (r + 7) * n_in];
+        let w7 = p[at + (r + 7) * n_in..at + (r + 8) * n_in];
+        var s0 = 0.0;
+        var s1 = 0.0;
+        var s2 = 0.0;
+        var s3 = 0.0;
+        var s4 = 0.0;
+        var s5 = 0.0;
+        var s6 = 0.0;
+        var s7 = 0.0;
+        var c = 0;
+        while c < n_in {
+            let v = xs[c];
+            s0 = s0 + w0[c] * v;
+            s1 = s1 + w1[c] * v;
+            s2 = s2 + w2[c] * v;
+            s3 = s3 + w3[c] * v;
+            s4 = s4 + w4[c] * v;
+            s5 = s5 + w5[c] * v;
+            s6 = s6 + w6[c] * v;
+            s7 = s7 + w7[c] * v;
+            c = c + 1;
+        }
+        out[r + 0] = ended(s0, bias[r + 0], bent);
+        out[r + 1] = ended(s1, bias[r + 1], bent);
+        out[r + 2] = ended(s2, bias[r + 2], bent);
+        out[r + 3] = ended(s3, bias[r + 3], bent);
+        out[r + 4] = ended(s4, bias[r + 4], bent);
+        out[r + 5] = ended(s5, bias[r + 5], bent);
+        out[r + 6] = ended(s6, bias[r + 6], bent);
+        out[r + 7] = ended(s7, bias[r + 7], bent);
+        r = r + 8;
+    }
     while r < n_out {
+        let w = p[at + r * n_in..at + (r + 1) * n_in];
         var sum = 0.0;
         var c = 0;
         while c < n_in {
-            sum = sum + p[at + r * n_in + c] * x[xo + c];
+            sum = sum + w[c] * xs[c];
             c = c + 1;
         }
-        sum = sum + p[at + n_out * n_in + r];
-        if bent {
-            out[r] = math.tanh(sum);
-        } else {
-            out[r] = sum;
-        }
+        out[r] = ended(sum, bias[r], bent);
         r = r + 1;
     }
     return at + n_out * n_in + n_out;
@@ -90,39 +138,60 @@ fn backward[&p, &g, &x, &a, &b, &y, &c, &d](p: &p [float], grad: &!g [float], at
         d1[c] = 0.0;
         c = c + 1;
     }
+    // each loop below touches one slice of its own length, so an element does not wait for another's check
+    let a1 = h1[0..h];
+    let a2 = h2[0..h];
+    let e1 = d1[0..h];
+    let e2 = d2[0..h];
     var r = 0;
     while r < n_out {
+        let g = grad[o2 + r * h..o2 + r * h + h];
+        let w = p[o2 + r * h..o2 + r * h + h];
+        let dr = dy[r];
         c = 0;
         while c < h {
-            grad[o2 + r * h + c] = grad[o2 + r * h + c] + dy[r] * h2[c];
-            d2[c] = d2[c] + p[o2 + r * h + c] * dy[r];
+            g[c] = g[c] + dr * a2[c];
             c = c + 1;
         }
-        grad[o2 + n_out * h + r] = grad[o2 + n_out * h + r] + dy[r];
-        r = r + 1;
-    }
-    r = 0;
-    while r < h {
-        d2[r] = d2[r] * (1.0 - h2[r] * h2[r]);
-        r = r + 1;
-    }
-    r = 0;
-    while r < h {
         c = 0;
         while c < h {
-            grad[o1 + r * h + c] = grad[o1 + r * h + c] + d2[r] * h1[c];
-            d1[c] = d1[c] + p[o1 + r * h + c] * d2[r];
+            e2[c] = e2[c] + w[c] * dr;
             c = c + 1;
         }
-        grad[o1 + h * h + r] = grad[o1 + h * h + r] + d2[r];
+        grad[o2 + n_out * h + r] = grad[o2 + n_out * h + r] + dr;
         r = r + 1;
     }
     r = 0;
     while r < h {
-        let d = d1[r] * (1.0 - h1[r] * h1[r]);
+        e2[r] = e2[r] * (1.0 - a2[r] * a2[r]);
+        r = r + 1;
+    }
+    r = 0;
+    while r < h {
+        let g = grad[o1 + r * h..o1 + r * h + h];
+        let w = p[o1 + r * h..o1 + r * h + h];
+        let dr = e2[r];
+        c = 0;
+        while c < h {
+            g[c] = g[c] + dr * a1[c];
+            c = c + 1;
+        }
+        c = 0;
+        while c < h {
+            e1[c] = e1[c] + w[c] * dr;
+            c = c + 1;
+        }
+        grad[o1 + h * h + r] = grad[o1 + h * h + r] + dr;
+        r = r + 1;
+    }
+    let xs = x[xo..xo + n_in];
+    r = 0;
+    while r < h {
+        let d = e1[r] * (1.0 - a1[r] * a1[r]);
+        let g = grad[at + r * n_in..at + r * n_in + n_in];
         c = 0;
         while c < n_in {
-            grad[at + r * n_in + c] = grad[at + r * n_in + c] + d * x[xo + c];
+            g[c] = g[c] + d * xs[c];
             c = c + 1;
         }
         grad[at + h * n_in + r] = grad[at + h * n_in + r] + d;

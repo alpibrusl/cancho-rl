@@ -949,3 +949,48 @@ binary64. Binary32 is about a tenth slower here, since each number is converted 
 **Where it stands.** `--f32` stays as an option and is not what a round uses: cancho-os `train/round.sh` trains in
 binary64 as before, and nothing measured says it should change.
 
+## 58. The update twice as fast, to the bit (2026-12-15)
+
+**Where the time went [read: section 54; `sample` on `ppo steps`, 40 updates of 4,096 rows].** 3.45 s for 40
+updates, in two loops and tanh. A layer's output was one sum, `sum = sum + w x` 64 times: each addition waits for
+the one before, and the compiler may not reorder a float sum (cancho `docs/f32.md`: the optimiser does not
+reassociate), so a layer ran at the speed of one addition at a time. The gradient's loops read and wrote several
+slices by computed places, each access checked.
+
+**What changed [read: `lib/rl/ppo.cho`, `lib/rl/ppo32.cho`].** Nothing in the arithmetic.
+
+- `layer` sums eight outputs side by side, each in its own order over the inputs. Eight sums do not wait for each
+  other.
+- `backward` takes each row of weights and of gradients as a slice of its own length and runs one loop a slice, so
+  the compiler sees loops it can vectorise.
+
+Every number is produced by the same operations in the same order as before.
+
+**Measured [read: this machine, one run alone unless said].**
+
+| | before | after |
+|---|---|---|
+| `ppo steps`, 40 updates of 4,096 rows, 8 inputs | 3.45 s | 1.55 s |
+| the same, 13 inputs | 3.77 s | 1.67 s |
+| the same, 8 inputs, binary32 | 3.93 s | 1.98 s |
+| `reach_ppo train`, 3 updates and the evaluation | 12.4 s | 6.2 s |
+| the same with `--f32` | 13.9 s | 7.4 s |
+| `reach_ppo train`, 10 updates and the evaluation | | 18.6 s |
+
+An update is about 1.8 s where section 54 measured 4.2 s: a run of 200 updates about 6 minutes for 14, a round's 400
+updates about 12 for 28. torch alone took 107 s for 200 (section 49), so this is still more than three times torch.
+
+**The same bits [read].** The output files of the three `ppo steps` runs above are byte for byte the ones the code
+before wrote. `reach_ppo train --seed 1 --updates 3`, with and without `--f32`, writes the same `policy.f64` as
+before. The gate passes, with sections 53, 54 and 57's checks unchanged.
+
+**Faults planted [read].** Fourteen in the new loops, one at a time, against `scripts/c2_update.py` and
+`scripts/c2_f32.py`: a neighbour's weights or bias, the single loop's bias, a gradient from the wrong layer or
+all in one row, a binary32 sum left in binary64. Thirteen failed a check. The one that did not leaves the last eight
+outputs to the single loop, which gives the same numbers.
+
+**What is left [derived from the same sample].** After the change more than half of the update's time is tanh
+(`std.math`'s, fdlibm's through `expm1`): 256 a row, a million an update of a minibatch. Its bits are the library's
+and are not changed here. The forward pass of each row does not depend on any other row, so threads could share it
+out and leave the gradient's sums in one order, which keeps the bits; that is the next step, not taken here.
+
