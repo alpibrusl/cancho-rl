@@ -1,0 +1,314 @@
+edition 12;
+
+module rl.ppo;
+
+// The PPO update of a small control policy, in binary64 (docs/design.md section 50, C2 step 1). Pure: numbers in,
+// numbers out, no capability. It is the update of scripts/c1_reach_ppo.py, written a second time and held to torch's
+// by scripts/c2_update.py: the clipped surrogate, the value's squared error, the entropy, every parameter's gradient,
+// the gradients' norm clipped, one step of Adam; and generalised advantage estimation.
+//
+// The policy is a Gaussian over five numbers: its mean a network of `n_in` inputs, two hidden layers of 64 with tanh
+// and five outputs; its log standard deviation five parameters of their own. The value is a second network of the same
+// shape with one output. The parameters are one array, in torch's order for `list(pi.parameters()) + [log_std] +
+// list(vf.parameters())`: for each network the first layer's 64 x n_in (a row an output) and its 64 biases, the
+// second's 64 x 64 and 64, the last's n_out x 64 and n_out.
+//
+// A batch is rows of `row(n_in)` numbers: the observation, the five actions taken, the log-probability they had when
+// taken, the advantage, the return.
+
+import std.math;
+
+pub fn hidden() -> [] int {
+    return 64;
+}
+
+pub fn actions() -> [] int {
+    return 5;
+}
+
+// How many parameters a network of `n_in` inputs and `n_out` outputs has.
+pub fn net(n_in: int, n_out: int) -> [] int {
+    let h = hidden();
+    return h * n_in + h + h * h + h + n_out * h + n_out;
+}
+
+// Where the log standard deviations begin, where the value's network begins, and how many parameters there are.
+pub fn spread_at(n_in: int) -> [] int {
+    return net(n_in, actions());
+}
+
+pub fn value_at(n_in: int) -> [] int {
+    return net(n_in, actions()) + actions();
+}
+
+pub fn count(n_in: int) -> [] int {
+    return value_at(n_in) + net(n_in, 1);
+}
+
+pub fn row(n_in: int) -> [] int {
+    return n_in + actions() + 3;
+}
+
+// One layer: out[r] = sum over c of w[r, c] x[xo + c], in that order, then the bias, then tanh if `bent`.
+fn layer[&p, &x, &o](p: &p [float], at: int, n_in: int, n_out: int, x: &x [float], xo: int, out: &!o [float], bent: bool) -> [] int {
+    var r = 0;
+    while r < n_out {
+        var sum = 0.0;
+        var c = 0;
+        while c < n_in {
+            sum = sum + p[at + r * n_in + c] * x[xo + c];
+            c = c + 1;
+        }
+        sum = sum + p[at + n_out * n_in + r];
+        if bent {
+            out[r] = math.tanh(sum);
+        } else {
+            out[r] = sum;
+        }
+        r = r + 1;
+    }
+    return at + n_out * n_in + n_out;
+}
+
+// The network at `at` on x[xo .. xo + n_in]: the two hidden layers into h1 and h2, the outputs into y.
+pub fn forward[&p, &x, &a, &b, &y](p: &p [float], at: int, n_in: int, n_out: int, x: &x [float], xo: int, h1: &!a [float], h2: &!b [float], y: &!y [float]) -> [] int {
+    let o1 = layer(p, at, n_in, hidden(), x, xo, h1, true);
+    let o2 = layer(p, o1, hidden(), hidden(), h1, 0, h2, true);
+    return layer(p, o2, hidden(), n_out, h2, 0, y, false);
+}
+
+// The gradient of a loss through the network at `at`, added into `grad`: `dy` is the loss's derivative by each output
+// for the sample whose `forward` left h1 and h2. d1 and d2 are 64 numbers of working room each.
+fn backward[&p, &g, &x, &a, &b, &y, &c, &d](p: &p [float], grad: &!g [float], at: int, n_in: int, n_out: int, x: &x [float], xo: int, h1: &a [float], h2: &b [float], dy: &y [float], d1: &!c [float], d2: &!d [float]) -> [] int {
+    let h = hidden();
+    let o1 = at + h * n_in + h;
+    let o2 = o1 + h * h + h;
+    var c = 0;
+    while c < h {
+        d2[c] = 0.0;
+        d1[c] = 0.0;
+        c = c + 1;
+    }
+    var r = 0;
+    while r < n_out {
+        c = 0;
+        while c < h {
+            grad[o2 + r * h + c] = grad[o2 + r * h + c] + dy[r] * h2[c];
+            d2[c] = d2[c] + p[o2 + r * h + c] * dy[r];
+            c = c + 1;
+        }
+        grad[o2 + n_out * h + r] = grad[o2 + n_out * h + r] + dy[r];
+        r = r + 1;
+    }
+    r = 0;
+    while r < h {
+        d2[r] = d2[r] * (1.0 - h2[r] * h2[r]);
+        r = r + 1;
+    }
+    r = 0;
+    while r < h {
+        c = 0;
+        while c < h {
+            grad[o1 + r * h + c] = grad[o1 + r * h + c] + d2[r] * h1[c];
+            d1[c] = d1[c] + p[o1 + r * h + c] * d2[r];
+            c = c + 1;
+        }
+        grad[o1 + h * h + r] = grad[o1 + h * h + r] + d2[r];
+        r = r + 1;
+    }
+    r = 0;
+    while r < h {
+        let d = d1[r] * (1.0 - h1[r] * h1[r]);
+        c = 0;
+        while c < n_in {
+            grad[at + r * n_in + c] = grad[at + r * n_in + c] + d * x[xo + c];
+            c = c + 1;
+        }
+        grad[at + h * n_in + r] = grad[at + h * n_in + r] + d;
+        r = r + 1;
+    }
+    return 0;
+}
+
+// The loss of `rows` rows of `batch` and its gradient by every parameter, into `grad` (count(n_in) numbers, written
+// over). out[0] the policy's loss, out[1] the value's, out[2] the entropy, out[3] the whole:
+//
+//     advantage      (a - mean) / (std + 1e-8), std the sample's (rows - 1 below the line), no gradient through it
+//     ratio          exp(log-probability now - when taken)
+//     policy         - mean of min(ratio x advantage, clamp(ratio, 1 - clip, 1 + clip) x advantage)
+//     value          0.5 x mean of (value - return) squared
+//     whole          policy + value - entropy_weight x entropy
+//
+// 0, or -1 when a slice is short or there are fewer than two rows.
+pub fn loss[&p, &b, &g, &o](p: &p [float], n_in: int, batch: &b [float], rows: int, clip: float, entropy_weight: float, grad: &!g [float], out: &!o [float]) -> [] int {
+    let n = count(n_in);
+    let w = row(n_in);
+    let k = actions();
+    if n_in < 1 || rows < 2 || len(p) < n || len(grad) < n || len(batch) < rows * w || len(out) < 4 {
+        return 0 - 1;
+    }
+    var i = 0;
+    while i < n {
+        grad[i] = 0.0;
+        i = i + 1;
+    }
+    var mean = 0.0;
+    i = 0;
+    while i < rows {
+        mean = mean + batch[i * w + n_in + k + 1];
+        i = i + 1;
+    }
+    mean = mean / float_of(rows);
+    var spread = 0.0;
+    i = 0;
+    while i < rows {
+        let d = batch[i * w + n_in + k + 1] - mean;
+        spread = spread + d * d;
+        i = i + 1;
+    }
+    spread = sqrt(spread / float_of(rows - 1)) + 0.00000001;
+    let ls = spread_at(n_in);
+    let vf = value_at(n_in);
+    let half_log_two_pi = 0.9189385332046727;
+    var loss_pi = 0.0;
+    var loss_v = 0.0;
+    let each = 1.0 / float_of(rows);
+    region s {
+        let h1 = alloc_slice[s](hidden(), 0.0);
+        let h2 = alloc_slice[s](hidden(), 0.0);
+        let d1 = alloc_slice[s](hidden(), 0.0);
+        let d2 = alloc_slice[s](hidden(), 0.0);
+        let y = alloc_slice[s](k, 0.0);
+        let dy = alloc_slice[s](k, 0.0);
+        i = 0;
+        while i < rows {
+            let at = i * w;
+            forward(p, 0, n_in, k, batch, at, h1, h2, y);
+            var lp = 0.0;
+            var j = 0;
+            while j < k {
+                let z = (batch[at + n_in + j] - y[j]) / math.exp(p[ls + j]);
+                lp = lp - 0.5 * z * z - p[ls + j] - half_log_two_pi;
+                j = j + 1;
+            }
+            let ratio = math.exp(lp - batch[at + n_in + k]);
+            let adv = (batch[at + n_in + k + 1] - mean) / spread;
+            var held = ratio;
+            if held < 1.0 - clip {
+                held = 1.0 - clip;
+            }
+            if held > 1.0 + clip {
+                held = 1.0 + clip;
+            }
+            let s1 = ratio * adv;
+            let s2 = held * adv;
+            var through = 0.0;
+            if s1 < s2 {
+                loss_pi = loss_pi - s1;
+                through = adv;
+            } else {
+                loss_pi = loss_pi - s2;
+                // inside the clip the two are the same number, and the gradient goes through both halves
+                if ratio >= 1.0 - clip && ratio <= 1.0 + clip {
+                    through = adv;
+                }
+            }
+            // the loss's derivative by this row's log-probability
+            let dlp = 0.0 - through * ratio * each;
+            j = 0;
+            while j < k {
+                let sd = math.exp(p[ls + j]);
+                let z = (batch[at + n_in + j] - y[j]) / sd;
+                dy[j] = dlp * z / sd;
+                grad[ls + j] = grad[ls + j] + dlp * (z * z - 1.0);
+                j = j + 1;
+            }
+            backward(p, grad, 0, n_in, k, batch, at, h1, h2, dy, d1, d2);
+            forward(p, vf, n_in, 1, batch, at, h1, h2, y);
+            let e = y[0] - batch[at + n_in + k + 2];
+            loss_v = loss_v + 0.5 * e * e;
+            dy[0] = e * each;
+            backward(p, grad, vf, n_in, 1, batch, at, h1, h2, dy, d1, d2);
+            i = i + 1;
+        }
+    }
+    var entropy = 0.0;
+    var j = 0;
+    while j < k {
+        entropy = entropy + 0.5 + half_log_two_pi + p[ls + j];
+        grad[ls + j] = grad[ls + j] - entropy_weight;
+        j = j + 1;
+    }
+    out[0] = loss_pi * each;
+    out[1] = loss_v * each;
+    out[2] = entropy;
+    out[3] = out[0] + out[1] - entropy_weight * entropy;
+    return 0;
+}
+
+// The square root of the sum of the squares of the first `n` numbers.
+pub fn norm[&g](grad: &g [float], n: int) -> [] float {
+    var s = 0.0;
+    var i = 0;
+    while i < n {
+        s = s + grad[i] * grad[i];
+        i = i + 1;
+    }
+    return sqrt(s);
+}
+
+// One step of Adam on the first `n` parameters, the `step`-th (1 the first), as torch.optim.Adam after
+// torch.nn.utils.clip_grad_norm_ (betas 0.9 and 0.999, no weight decay): the gradient times min(1, most / (norm + 1e-6))
+// when `most` is above 0, then
+//
+//     m = m + (1 - 0.9)(g - m);  v = 0.999 v + (1 - 0.999) g g
+//     p = p - lr / (1 - 0.9^t) x m / (sqrt(v) / sqrt(1 - 0.999^t) + eps)
+//
+// `m` and `v` are the moments, zeros before the first step. The gradients' norm before the clip is what it returns.
+pub fn adam[&p, &m, &v, &g](p: &!p [float], m: &!m [float], v: &!v [float], grad: &g [float], n: int, step: int, lr: float, eps: float, most: float) -> [] float {
+    let size = norm(grad, n);
+    var coef = 1.0;
+    if most > 0.0 {
+        let c = most / (size + 0.000001);
+        if c < 1.0 {
+            coef = c;
+        }
+    }
+    let t = float_of(step);
+    let c1 = 1.0 - math.pow(0.9, t);
+    let c2 = sqrt(1.0 - math.pow(0.999, t));
+    var i = 0;
+    while i < n {
+        let gi = grad[i] * coef;
+        m[i] = m[i] + (1.0 - 0.9) * (gi - m[i]);
+        v[i] = v[i] * 0.999 + (1.0 - 0.999) * gi * gi;
+        p[i] = p[i] - lr / c1 * (m[i] / (sqrt(v[i]) / c2 + eps));
+        i = i + 1;
+    }
+    return size;
+}
+
+// Generalised advantage estimation over `steps` steps of `envs` environments, a step a row: `reward` and `over`
+// (1 when the step ended an episode, which cuts the bootstrap) are steps x envs, `value` one row more (the value of
+// what was seen after the last step). `adv` and `ret` get steps x envs each: the advantage, and it plus the value.
+pub fn gae[&r, &d, &v, &a, &t](reward: &r [float], over: &d [float], value: &v [float], steps: int, envs: int, gamma: float, lam: float, adv: &!a [float], ret: &!t [float]) -> [] int {
+    if steps < 1 || envs < 1 || len(reward) < steps * envs || len(over) < steps * envs || len(value) < (steps + 1) * envs || len(adv) < steps * envs || len(ret) < steps * envs {
+        return 0 - 1;
+    }
+    var e = 0;
+    while e < envs {
+        var run = 0.0;
+        var t = steps - 1;
+        while t >= 0 {
+            let at = t * envs + e;
+            let on = 1.0 - over[at];
+            let delta = reward[at] + gamma * value[at + envs] * on - value[at];
+            run = delta + gamma * lam * on * run;
+            adv[at] = run;
+            ret[at] = run + value[at];
+            t = t - 1;
+        }
+        e = e + 1;
+    }
+    return 0;
+}
