@@ -1,0 +1,371 @@
+edition 12;
+
+module rl.ppo32;
+
+// lib/rl/ppo.cho's update counted in binary32, as torch counts scripts/c1_reach_ppo.py's (docs/design.md section
+// 57). The same policy, the same parameters in the same order, the same rows. Every slice here is still `[float]`:
+// what goes in is rounded to the nearest binary32 where it is read, every sum, product and quotient of the update is
+// a binary32 one, and what comes out is a binary32 widened, which is exact. So a caller keeps one set of arrays and
+// files for both widths.
+//
+// What is binary32, and in which order, is torch's where the order is one a program can know:
+//
+//     a layer          sum over the inputs in their order, then the bias; tanh is binary64's rounded once
+//     log-probability  -(a - mean)^2 / (2 sd^2) - ln(sd) - ln(sqrt(2 pi)), sd = exp(log sd): torch's Normal.log_prob
+//     a gradient       added row after row, in binary32
+//     Adam             the moments and the step are torch.optim.Adam's own expressions, an element at a time
+//     advantages       numpy's loop of c1_reach_ppo.py, an element at a time
+//
+// and binary64 rounded once where torch's order is its own (a mean or a norm over a whole batch, which torch adds in
+// pairs): the advantages' mean and standard deviation, the losses' means, the gradients' norm.
+//
+// It is not torch bit for bit: torch's matrix products add in an order of their own. scripts/c2_f32.py says how
+// close it is.
+
+import rl.ppo;
+import std.math;
+
+fn exp32(x: f32) -> [] f32 {
+    return f32_of(math.exp(float_of32(x)));
+}
+
+fn tanh32(x: f32) -> [] f32 {
+    return f32_of(math.tanh(float_of32(x)));
+}
+
+fn ln32(x: f32) -> [] f32 {
+    return f32_of(math.log(float_of32(x)));
+}
+
+// ln(sqrt(2 pi)), rounded once.
+fn half_log_two_pi() -> [] f32 {
+    return f32_of(0.9189385332046727);
+}
+
+// One layer: out[r] = sum over c of w[r, c] x[xo + c], in that order, then the bias, then tanh if `bent`.
+fn layer[&p, &x, &o](p: &p [float], at: int, n_in: int, n_out: int, x: &x [f32], xo: int, out: &!o [f32], bent: bool) -> [] int {
+    var r = 0;
+    while r < n_out {
+        var sum = 0.0f32;
+        var c = 0;
+        while c < n_in {
+            sum = sum + f32_of(p[at + r * n_in + c]) * x[xo + c];
+            c = c + 1;
+        }
+        sum = sum + f32_of(p[at + n_out * n_in + r]);
+        if bent {
+            out[r] = tanh32(sum);
+        } else {
+            out[r] = sum;
+        }
+        r = r + 1;
+    }
+    return at + n_out * n_in + n_out;
+}
+
+fn through[&p, &x, &a, &b, &y](p: &p [float], at: int, n_in: int, n_out: int, x: &x [f32], xo: int, h1: &!a [f32], h2: &!b [f32], y: &!y [f32]) -> [] int {
+    let h = ppo.hidden();
+    let o1 = layer(p, at, n_in, h, x, xo, h1, true);
+    let o2 = layer(p, o1, h, h, h1, 0, h2, true);
+    return layer(p, o2, h, n_out, h2, 0, y, false);
+}
+
+// The network at `at` on x[xo .. xo + n_in], in binary32: its outputs into y. The parameters and the inputs are
+// rounded as they are read.
+pub fn forward[&p, &x, &y](p: &p [float], at: int, n_in: int, n_out: int, x: &x [float], xo: int, y: &!y [float]) -> [] int {
+    region s {
+        let v = alloc_slice[s](n_in, 0.0f32);
+        let h1 = alloc_slice[s](ppo.hidden(), 0.0f32);
+        let h2 = alloc_slice[s](ppo.hidden(), 0.0f32);
+        let o = alloc_slice[s](n_out, 0.0f32);
+        var i = 0;
+        while i < n_in {
+            v[i] = f32_of(x[xo + i]);
+            i = i + 1;
+        }
+        through(p, at, n_in, n_out, v, 0, h1, h2, o);
+        i = 0;
+        while i < n_out {
+            y[i] = float_of32(o[i]);
+            i = i + 1;
+        }
+    }
+    return 0;
+}
+
+// The log-probability of the five actions at act[at ..] under means `mean` and the log standard deviations at
+// ls[lo ..], as torch's Normal.log_prob summed.
+fn log_prob[&a, &m, &l](act: &a [f32], at: int, mean: &m [f32], ls: &l [float], lo: int) -> [] f32 {
+    var lp = 0.0f32;
+    var j = 0;
+    while j < ppo.actions() {
+        let sd = exp32(f32_of(ls[lo + j]));
+        let d = act[at + j] - mean[j];
+        lp = lp + (0.0f32 - d * d / (2.0f32 * (sd * sd)) - ln32(sd) - half_log_two_pi());
+        j = j + 1;
+    }
+    return lp;
+}
+
+// The five actions drawn for one row and their log-probability: row[at + j] = mean[j] + sd[j] z[j], in binary32,
+// and row[at + 5] the log-probability of what was written. `p` is the parameters, `ls` where its log standard
+// deviations begin.
+pub fn drawn[&p, &m, &z, &r](p: &p [float], ls: int, mean: &m [float], z: &z [float], row: &!r [float], at: int) -> [] int {
+    let k = ppo.actions();
+    region s {
+        let a = alloc_slice[s](k, 0.0f32);
+        let mu = alloc_slice[s](k, 0.0f32);
+        var j = 0;
+        while j < k {
+            mu[j] = f32_of(mean[j]);
+            a[j] = mu[j] + exp32(f32_of(p[ls + j])) * f32_of(z[j]);
+            row[at + j] = float_of32(a[j]);
+            j = j + 1;
+        }
+        row[at + k] = float_of32(log_prob(a, 0, mu, p, ls));
+    }
+    return 0;
+}
+
+fn backward[&p, &g, &x, &a, &b, &y, &c, &d](p: &p [float], grad: &!g [float], at: int, n_in: int, n_out: int, x: &x [f32], xo: int, h1: &a [f32], h2: &b [f32], dy: &y [f32], d1: &!c [f32], d2: &!d [f32]) -> [] int {
+    let h = ppo.hidden();
+    let o1 = at + h * n_in + h;
+    let o2 = o1 + h * h + h;
+    var c = 0;
+    while c < h {
+        d2[c] = 0.0f32;
+        d1[c] = 0.0f32;
+        c = c + 1;
+    }
+    var r = 0;
+    while r < n_out {
+        c = 0;
+        while c < h {
+            grad[o2 + r * h + c] = float_of32(f32_of(grad[o2 + r * h + c]) + dy[r] * h2[c]);
+            d2[c] = d2[c] + f32_of(p[o2 + r * h + c]) * dy[r];
+            c = c + 1;
+        }
+        grad[o2 + n_out * h + r] = float_of32(f32_of(grad[o2 + n_out * h + r]) + dy[r]);
+        r = r + 1;
+    }
+    r = 0;
+    while r < h {
+        d2[r] = d2[r] * (1.0f32 - h2[r] * h2[r]);
+        r = r + 1;
+    }
+    r = 0;
+    while r < h {
+        c = 0;
+        while c < h {
+            grad[o1 + r * h + c] = float_of32(f32_of(grad[o1 + r * h + c]) + d2[r] * h1[c]);
+            d1[c] = d1[c] + f32_of(p[o1 + r * h + c]) * d2[r];
+            c = c + 1;
+        }
+        grad[o1 + h * h + r] = float_of32(f32_of(grad[o1 + h * h + r]) + d2[r]);
+        r = r + 1;
+    }
+    r = 0;
+    while r < h {
+        let d = d1[r] * (1.0f32 - h1[r] * h1[r]);
+        c = 0;
+        while c < n_in {
+            grad[at + r * n_in + c] = float_of32(f32_of(grad[at + r * n_in + c]) + d * x[xo + c]);
+            c = c + 1;
+        }
+        grad[at + h * n_in + r] = float_of32(f32_of(grad[at + h * n_in + r]) + d);
+        r = r + 1;
+    }
+    return 0;
+}
+
+// ppo.loss in binary32: the same arguments, the same four numbers and the same gradient, each a binary32 widened.
+pub fn loss[&p, &b, &g, &o](p: &p [float], n_in: int, batch: &b [float], rows: int, clip: float, entropy_weight: float, grad: &!g [float], out: &!o [float]) -> [] int {
+    let n = ppo.count(n_in);
+    let w = ppo.row(n_in);
+    let k = ppo.actions();
+    if n_in < 1 || rows < 2 || len(p) < n || len(grad) < n || len(batch) < rows * w || len(out) < 4 {
+        return 0 - 1;
+    }
+    // the advantages' mean and standard deviation: binary64 over the binary32 values, rounded once
+    var mean = 0.0;
+    var i = 0;
+    while i < rows {
+        mean = mean + float_of32(f32_of(batch[i * w + n_in + k + 1]));
+        i = i + 1;
+    }
+    mean = mean / float_of(rows);
+    var spread = 0.0;
+    i = 0;
+    while i < rows {
+        let d = float_of32(f32_of(batch[i * w + n_in + k + 1])) - mean;
+        spread = spread + d * d;
+        i = i + 1;
+    }
+    let mean32 = f32_of(mean);
+    let spread32 = f32_of(sqrt(spread / float_of(rows - 1))) + f32_of(0.00000001);
+    let ls = ppo.spread_at(n_in);
+    let vf = ppo.value_at(n_in);
+    let low = f32_of(1.0 - clip);
+    let high = f32_of(1.0 + clip);
+    let each = 1.0f32 / f32_of_int(rows);
+    var loss_pi = 0.0;
+    var loss_v = 0.0;
+    var entropy = 0.0;
+    region s {
+        let x = alloc_slice[s](w, 0.0f32);
+        let h1 = alloc_slice[s](ppo.hidden(), 0.0f32);
+        let h2 = alloc_slice[s](ppo.hidden(), 0.0f32);
+        let d1 = alloc_slice[s](ppo.hidden(), 0.0f32);
+        let d2 = alloc_slice[s](ppo.hidden(), 0.0f32);
+        let y = alloc_slice[s](k, 0.0f32);
+        let dy = alloc_slice[s](k, 0.0f32);
+        i = 0;
+        while i < n {
+            grad[i] = 0.0;
+            i = i + 1;
+        }
+        i = 0;
+        while i < rows {
+            var c = 0;
+            while c < w {
+                x[c] = f32_of(batch[i * w + c]);
+                c = c + 1;
+            }
+            through(p, 0, n_in, k, x, 0, h1, h2, y);
+            let lp = log_prob(x, n_in, y, p, ls);
+            let ratio = exp32(lp - x[n_in + k]);
+            let adv = (x[n_in + k + 1] - mean32) / spread32;
+            var held = ratio;
+            if held < low {
+                held = low;
+            }
+            if held > high {
+                held = high;
+            }
+            let s1 = ratio * adv;
+            let s2 = held * adv;
+            var passed = 0.0f32;
+            if s1 < s2 {
+                loss_pi = loss_pi - float_of32(s1);
+                passed = adv;
+            } else {
+                loss_pi = loss_pi - float_of32(s2);
+                // inside the clip the two are the same number, and the gradient goes through both halves
+                if ratio >= low && ratio <= high {
+                    passed = adv;
+                }
+            }
+            // the loss's derivative by this row's log-probability
+            let dlp = 0.0f32 - passed * ratio * each;
+            var j = 0;
+            while j < k {
+                let sd = exp32(f32_of(p[ls + j]));
+                let z = (x[n_in + j] - y[j]) / sd;
+                dy[j] = dlp * z / sd;
+                grad[ls + j] = float_of32(f32_of(grad[ls + j]) + dlp * (z * z - 1.0f32));
+                j = j + 1;
+            }
+            backward(p, grad, 0, n_in, k, x, 0, h1, h2, dy, d1, d2);
+            through(p, vf, n_in, 1, x, 0, h1, h2, y);
+            let e = y[0] - x[n_in + k + 2];
+            loss_v = loss_v + float_of32(0.5f32 * (e * e));
+            dy[0] = e * each;
+            backward(p, grad, vf, n_in, 1, x, 0, h1, h2, dy, d1, d2);
+            i = i + 1;
+        }
+        var j = 0;
+        while j < k {
+            entropy = entropy + float_of32(0.5f32 + half_log_two_pi() + ln32(exp32(f32_of(p[ls + j]))));
+            grad[ls + j] = float_of32(f32_of(grad[ls + j]) - f32_of(entropy_weight));
+            j = j + 1;
+        }
+    }
+    let pi32 = f32_of(loss_pi / float_of(rows));
+    let v32 = f32_of(loss_v / float_of(rows));
+    let e32 = f32_of(entropy);
+    out[0] = float_of32(pi32);
+    out[1] = float_of32(v32);
+    out[2] = float_of32(e32);
+    out[3] = float_of32(pi32 + v32 - f32_of(entropy_weight) * e32);
+    return 0;
+}
+
+// ppo.adam in binary32, as torch.optim.Adam after clip_grad_norm_ on binary32 tensors: the norm is binary64's over
+// the binary32 gradients rounded once, the gradient times min(1, most / (norm + 1e-6)), then for each element
+//
+//     m = m + (1 - 0.9)(g - m);  v = v 0.999 + ((1 - 0.999) g) g
+//     p = p + ((-lr / (1 - 0.9^t)) m) / (sqrt(v) / sqrt(1 - 0.999^t) + eps)
+//
+// where the numbers that do not depend on the element are counted in binary64 and rounded once, as torch rounds a
+// Python number it is given. The gradients' norm before the clip is what it returns.
+pub fn adam[&p, &m, &v, &g](p: &!p [float], m: &!m [float], v: &!v [float], grad: &g [float], n: int, step: int, lr: float, eps: float, most: float) -> [] float {
+    var s = 0.0;
+    var i = 0;
+    while i < n {
+        let g = float_of32(f32_of(grad[i]));
+        s = s + g * g;
+        i = i + 1;
+    }
+    let size = f32_of(sqrt(s));
+    var coef = 1.0f32;
+    if most > 0.0 {
+        let c = f32_of(most) / (size + f32_of(0.000001));
+        if c < 1.0f32 {
+            coef = c;
+        }
+    }
+    let t = float_of(step);
+    let b1 = f32_of(1.0 - 0.9);
+    let b2 = f32_of(0.999);
+    let b2m = f32_of(1.0 - 0.999);
+    let back = f32_of(0.0 - lr / (1.0 - math.pow(0.9, t)));
+    let c2 = f32_of(sqrt(1.0 - math.pow(0.999, t)));
+    let e = f32_of(eps);
+    i = 0;
+    while i < n {
+        let gi = f32_of(grad[i]) * coef;
+        let mi = f32_of(m[i]) + b1 * (gi - f32_of(m[i]));
+        let vi = f32_of(v[i]) * b2 + b2m * gi * gi;
+        m[i] = float_of32(mi);
+        v[i] = float_of32(vi);
+        p[i] = float_of32(f32_of(p[i]) + back * mi / (sqrt32(vi) / c2 + e));
+        i = i + 1;
+    }
+    return float_of32(size);
+}
+
+// ppo.gae in binary32, an element at a time as numpy counts c1_reach_ppo.py's loop: gamma and gamma times lambda
+// are rounded once each.
+pub fn gae[&r, &d, &v, &a, &t](reward: &r [float], over: &d [float], value: &v [float], steps: int, envs: int, gamma: float, lam: float, adv: &!a [float], ret: &!t [float]) -> [] int {
+    if steps < 1 || envs < 1 || len(reward) < steps * envs || len(over) < steps * envs || len(value) < (steps + 1) * envs || len(adv) < steps * envs || len(ret) < steps * envs {
+        return 0 - 1;
+    }
+    let g32 = f32_of(gamma);
+    let gl32 = f32_of(gamma * lam);
+    var e = 0;
+    while e < envs {
+        var run = 0.0f32;
+        var t = steps - 1;
+        while t >= 0 {
+            let at = t * envs + e;
+            let on = 1.0f32 - f32_of(over[at]);
+            let delta = f32_of(reward[at]) + g32 * f32_of(value[at + envs]) * on - f32_of(value[at]);
+            run = delta + gl32 * on * run;
+            adv[at] = float_of32(run);
+            ret[at] = float_of32(run + f32_of(value[at]));
+            t = t - 1;
+        }
+        e = e + 1;
+    }
+    return 0;
+}
+
+// Every one of the first `n` numbers rounded to the nearest binary32.
+pub fn rounded[&x](x: &!x [float], n: int) -> [] int {
+    var i = 0;
+    while i < n {
+        x[i] = float_of32(f32_of(x[i]));
+        i = i + 1;
+    }
+    return 0;
+}
