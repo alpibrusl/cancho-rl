@@ -100,6 +100,11 @@ if [ -n "${ROBOT:-}" ] && python3 -c 'import numpy' 2>/dev/null; then
     python3 scripts/c2_loop.py build/ppo build/reach_ppo build/reach_env > work/c2_loop.txt 2>&1 || { echo "FAIL c2_loop"; grep FAIL work/c2_loop.txt; fail=1; }
     want=23; python3 -c 'import torch' 2>/dev/null && want=24
     [ "$(grep -c '^ok' work/c2_loop.txt)" = "$want" ] || { echo "FAIL c2_loop: not $want checks"; fail=1; }
+    # `reach_ppo targets` and `family` (section 56) against scripts/c1_reach_plan.py, which needs cancho-robot's sim_driver
+    "$C" build --std "$ROBOT/tests/sim_driver.cho" "$ROBOT/src/sim.cho" "$ROBOT/src/ik.cho" "$ROBOT/src/kinematics.cho" \
+        "$ROBOT/src/so101.cho" "$ROBOT/src/calibration.cho" "$ROBOT/src/safety.cho" -o build/sim_driver || { echo "FAIL sim_driver does not build"; fail=1; }
+    python3 scripts/c2_targets.py build/reach_ppo build/reach_env build/sim_driver > work/c2_targets.txt 2>&1 || { echo "FAIL c2_targets"; grep FAIL work/c2_targets.txt; fail=1; }
+    [ "$(grep -c '^ok' work/c2_targets.txt)" = 13 ] || { echo "FAIL c2_targets: not 13 checks"; fail=1; }
 else
     echo "skip c2_loop: set ROBOT to a cancho-robot checkout (and have numpy) to run it"
 fi

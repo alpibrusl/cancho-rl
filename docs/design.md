@@ -854,3 +854,31 @@ cancho-os `train/round.sh` trains and exports with `reach_ppo` alone: round 4's 
 `scripts/c2_convert.py` gives a weights file byte for byte the one `c1_export.py` wrote. `c1_export.py`'s
 `inputs.txt` and `expected.txt` are fixtures already kept in cancho-robot and cancho-os and are not made by a round.
 torch is now only where the design allows it: scripts that compare.
+
+## 56. C2, step 3: a round's targets and its family of models in cancho (2026-12-15)
+
+**What was left [read: cancho-os train/round.sh].** After section 55 a round still ran two Python scripts of this
+package as tools, not as comparisons: `c1_reach_plan.py --targets-only` (the six targets of a seed, with numpy) and
+`c1_family.py` (the family of models training is spread over).
+
+**What was built [read].** Two commands of `reach_ppo`:
+
+- `reach_ppo targets SEED N OUT [--model M]` writes the targets of N stage 0 environments seeded SEED and on. A
+  target is the gripper at rest cut to a micrometre plus the first observation's target-less-gripper rounded to one,
+  which is what the script computed from `sim_driver where` and `reach_env`'s first lines.
+- `reach_ppo family SEED EXTRA FIT...` prints the fits (one that repeats left out) and EXTRA models each a step or
+  none from a fit drawn, with section 51's steps and bounds.
+
+**Checked [read: scripts/c2_targets.py, in the gate, 13 checks].** `targets` gives byte for byte the script's file for
+five seeds (0 to 123,456,789) with the source's model and with a fitted one. `family` is checked by what it must be:
+the fits first, every other line a step or none from a fit inside the bounds, each of the fifteen moves seen, both
+fits drawn from, a seed repeatable, another seed different, 65 models and a file that is not a model refused. Sixteen
+faults put in the new code one at a time were each caught.
+
+**What differs [derived].** `family` draws with lib/rl/draw.cho, the script with Python's generator: a seed gives
+another family than it gave before, of the same kind. No round's result is reproduced through the family, so nothing
+recorded depends on it; a round replayed from kept training outputs does not use it at all.
+
+**What Python still does in a round [read].** `reach_real.py` in cancho-robot's tests scores the arm's episodes
+against the simulator: a judge. `c1_reach_plan.py` and `c1_family.py` stay as the second implementations the check
+runs against and reads from.
