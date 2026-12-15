@@ -7,3 +7,9 @@ name = "rl"
 sources = ["lib/rl/text", "lib/rl/side", "lib/rl/grade", "lib/rl/report", "lib/rl/adv", "lib/rl/adamw", "lib/rl/pack", "tools/rl/main"]
 std = true
 out = "build/rl"
+
+[[bin]]
+name = "ppo"
+sources = ["lib/rl/ppo", "lib/rl/text", "tools/ppo/main"]
+std = true
+out = "build/ppo"

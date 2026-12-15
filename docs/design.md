@@ -703,3 +703,45 @@ models, 400 updates: 1.6 mm at the end (600 of 600 within 1 cm), against 6.5 mm 
 inputs. A bonus near the target (5.1 mm) and a cost on moving (6.8 mm) were tried too. `c1_export.py` writes either
 shape (`policy 8` or `policy 13`). What C2 must equal now includes `Held`.
 
+## 53. C2, step 1: the PPO update in cancho equals torch's (2026-12-15)
+
+**Why now [read].** The reach policy is trained by `scripts/c1_reach_ppo.py`, which is torch: the one place where
+training the robot needs a framework this package does not own. 4b's C2 is the way out, and it is taken on the host
+in binary64, not in a cancho-gpu session: the two networks are 9,867 parameters with 8 inputs (10,507 with 13), and a
+batch of 4,096 rows is a few hundred million multiplications [derived]. A device buys nothing at that size; C3 will
+say where the time goes.
+
+**What was built [read].** `lib/rl/ppo.cho`, pure (no capability): the two networks' forward pass, the clipped
+surrogate, the value's squared error, the entropy, every parameter's gradient by hand (no tape), the gradients' norm
+clipped, one step of Adam, and generalised advantage estimation. The parameters are one array in the order of
+`list(pi.parameters()) + [log_std] + list(vf.parameters())`. `tools/ppo/main.cho` is `ppo loss`, `ppo steps` and
+`ppo gae` over binary64 files, there so that another implementation can be put beside it.
+
+**The exit, and the measure [read: `scripts/c2_update.py build/ppo`, torch 2.15 in float64, 15 checks].**
+
+- The loss's four numbers and every gradient, on five batches (8, 13 and 1 inputs; 2 to 4,096 rows; an entropy
+  weight of 0, 0.01 and 0.5): the worst difference is 4e-16 of the loss and 2.2e-15 of the largest gradient. The
+  batches of 512 rows and more are checked to take every branch of the surrogate (ratios below, inside and above the
+  clip, advantages of both signs).
+- 25 updates in a row on one batch (the norm clipped to 0.5 in 4 or 5 of them, Adam with eps 1e-5 at two learning
+  rates) and 10 with no clip: the parameters after agree to 1e-9 of how far they moved, and each update's norm.
+- Advantages and returns of 120 steps of 256 environments with 1,515 episodes ended, against `c1_reach_ppo.py`'s own
+  loop in float64.
+- Eight things that are not an update are refused and nothing is written.
+
+Twelve faults were planted in `lib/rl/ppo.cho`, one at a time, and each failed at least one check: the standard
+deviation with the rows below the line, the gradient let through the clipped half, none inside the clip for a negative
+advantage, the log standard deviation's gradient without its minus one, the entropy's weight left out of the gradient,
+tanh's slope taken from the wrong layer, the value's loss without its half, Adam's eps inside the root, the clip's
+1e-6 left out, the second moment's bias not corrected, an episode's end not cutting the bootstrap, a bias's gradient
+lost.
+
+**What this is not [read].** It is the update, not training. `c1_reach_ppo.py` works in float32 and draws its
+actions and its minibatches from torch's generator: a cancho loop will not reproduce a torch run number for number,
+and C2's second half is 4b's own exit, a run whose return curve is within the spread of two torch seeds. Still torch:
+the loop itself (the rollout through `reach`, the sampling, the minibatches, `--models`, `--held`, `--init`), and
+`c1_export.py`, which reads torch's file.
+
+**Next [derived].** Step 2: the loop in cancho, `reach` called in-process (section 49), a generator of its own for
+the actions and the shuffles, the policy written in the text `c1_export.py` writes, so the board's `policy.cho` reads
+it unchanged. Step 3: cancho-os `train/round.sh` calls it, and torch is left only where it compares.

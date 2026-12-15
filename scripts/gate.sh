@@ -82,6 +82,15 @@ if python3 -c 'import torch' 2>/dev/null; then
 else
     echo "skip adamw_check: torch is not installed"
 fi
+# `ppo`, the control track's update (lib/rl/ppo.cho, docs/design.md section 53): built always; held to torch's in float64 when torch is here
+"$C" build --std lib/rl/ppo.cho lib/rl/text.cho tools/ppo/main.cho -o build/ppo || { echo "FAIL ppo does not build"; fail=1; }
+./build/ppo 2>&1 | grep -q '^ppo: the commands are' || { echo "FAIL ppo usage"; fail=1; }
+if python3 -c 'import torch' 2>/dev/null; then
+    python3 scripts/c2_update.py build/ppo > work/c2_update.txt 2>&1 || { echo "FAIL c2_update"; grep FAIL work/c2_update.txt; fail=1; }
+    [ "$(grep -c '^ok' work/c2_update.txt)" = 15 ] || { echo "FAIL c2_update: not 15 checks"; fail=1; }
+else
+    echo "skip c2_update: torch is not installed"
+fi
 # the rollout glue (docs/design.md section 42): needs cancho-gpu's tokenizer and transformers; CANCHO_GPU=path/to/cancho-gpu, QWEN_TOKENIZER=path/to/tokenizer.json, QWEN_MODEL=model id
 if [ -n "${CANCHO_GPU:-}" ] && [ -n "${QWEN_TOKENIZER:-}" ] && python3 -c 'import transformers' 2>/dev/null; then
     python3 scripts/chat_check.py build/rl "$CANCHO_GPU" "$QWEN_TOKENIZER" "${QWEN_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}" > work/chat_check.txt 2>&1 || { echo "FAIL chat_check"; tail -3 work/chat_check.txt; fail=1; }
