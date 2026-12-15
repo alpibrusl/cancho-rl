@@ -83,13 +83,25 @@ else
     echo "skip adamw_check: torch is not installed"
 fi
 # `ppo`, the control track's update (lib/rl/ppo.cho, docs/design.md section 53): built always; held to torch's in float64 when torch is here
-"$C" build --std lib/rl/ppo.cho lib/rl/text.cho tools/ppo/main.cho -o build/ppo || { echo "FAIL ppo does not build"; fail=1; }
+"$C" build --std lib/rl/draw.cho lib/rl/ppo.cho lib/rl/text.cho tools/ppo/main.cho -o build/ppo || { echo "FAIL ppo does not build"; fail=1; }
 ./build/ppo 2>&1 | grep -q '^ppo: the commands are' || { echo "FAIL ppo usage"; fail=1; }
 if python3 -c 'import torch' 2>/dev/null; then
     python3 scripts/c2_update.py build/ppo > work/c2_update.txt 2>&1 || { echo "FAIL c2_update"; grep FAIL work/c2_update.txt; fail=1; }
     [ "$(grep -c '^ok' work/c2_update.txt)" = 15 ] || { echo "FAIL c2_update: not 15 checks"; fail=1; }
 else
     echo "skip c2_update: torch is not installed"
+fi
+# `reach_ppo`, the reach trainer (tools/reach_ppo, docs/design.md section 54): it calls cancho-robot's task in-process, so it
+# needs a cancho-robot checkout. scripts/c2_loop.py is a second implementation (numpy over `reach_env`'s pipe; torch for one check)
+if [ -n "${ROBOT:-}" ] && python3 -c 'import numpy' 2>/dev/null; then
+    CANCHO="$C" ROBOT="$ROBOT" sh scripts/build_reach_ppo.sh build/reach_ppo || { echo "FAIL reach_ppo does not build"; fail=1; }
+    "$C" build --std "$ROBOT/tools/reach_env.cho" "$ROBOT/src/reach.cho" "$ROBOT/src/sim.cho" "$ROBOT/src/ik.cho" "$ROBOT/src/kinematics.cho" \
+        "$ROBOT/src/so101.cho" "$ROBOT/src/calibration.cho" "$ROBOT/src/safety.cho" -o build/reach_env || { echo "FAIL reach_env does not build"; fail=1; }
+    python3 scripts/c2_loop.py build/ppo build/reach_ppo build/reach_env > work/c2_loop.txt 2>&1 || { echo "FAIL c2_loop"; grep FAIL work/c2_loop.txt; fail=1; }
+    want=21; python3 -c 'import torch' 2>/dev/null && want=22
+    [ "$(grep -c '^ok' work/c2_loop.txt)" = "$want" ] || { echo "FAIL c2_loop: not $want checks"; fail=1; }
+else
+    echo "skip c2_loop: set ROBOT to a cancho-robot checkout (and have numpy) to run it"
 fi
 # the rollout glue (docs/design.md section 42): needs cancho-gpu's tokenizer and transformers; CANCHO_GPU=path/to/cancho-gpu, QWEN_TOKENIZER=path/to/tokenizer.json, QWEN_MODEL=model id
 if [ -n "${CANCHO_GPU:-}" ] && [ -n "${QWEN_TOKENIZER:-}" ] && python3 -c 'import transformers' 2>/dev/null; then

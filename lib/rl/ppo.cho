@@ -16,6 +16,7 @@ module rl.ppo;
 // A batch is rows of `row(n_in)` numbers: the observation, the five actions taken, the log-probability they had when
 // taken, the advantage, the return.
 
+import rl.draw;
 import std.math;
 
 pub fn hidden() -> [] int {
@@ -309,6 +310,98 @@ pub fn gae[&r, &d, &v, &a, &t](reward: &r [float], over: &d [float], value: &v [
             t = t - 1;
         }
         e = e + 1;
+    }
+    return 0;
+}
+
+// One network's parameters at `at` as torch.nn.Linear begins them: every weight and bias of a layer uniform in
+// plus or minus 1 / sqrt(the layer's inputs). Answers where the network ends.
+fn begun[&p, &s](p: &!p [float], at: int, n_in: int, n_out: int, rng: &!s [int]) -> [] int {
+    let h = hidden();
+    var i = at;
+    var layer = 0;
+    while layer < 3 {
+        var fan = h;
+        var many = h * h + h;
+        if layer == 0 {
+            fan = n_in;
+            many = h * n_in + h;
+        }
+        if layer == 2 {
+            many = n_out * h + n_out;
+        }
+        let bound = 1.0 / sqrt(float_of(fan));
+        var k = 0;
+        while k < many {
+            p[i] = (2.0 * draw.unit(rng) - 1.0) * bound;
+            i = i + 1;
+            k = k + 1;
+        }
+        layer = layer + 1;
+    }
+    return i;
+}
+
+// The parameters a training begins from, as scripts/c1_reach_ppo.py's: both networks as torch begins a Linear, the
+// policy's last layer with its weights a hundredth of that and no bias, every log standard deviation -0.5.
+pub fn start[&p, &s](p: &!p [float], n_in: int, rng: &!s [int]) -> [] int {
+    let k = actions();
+    let ls = begun(p, 0, n_in, k, rng);
+    var i = ls - k * hidden() - k;
+    while i < ls - k {
+        p[i] = p[i] * 0.01;
+        i = i + 1;
+    }
+    while i < ls {
+        p[i] = 0.0;
+        i = i + 1;
+    }
+    i = 0;
+    while i < k {
+        p[ls + i] = 0.0 - 0.5;
+        i = i + 1;
+    }
+    return begun(p, ls + k, n_in, 1, rng);
+}
+
+// Parameters of `from` inputs as parameters of `to` (more): each first layer's new inputs get weights of zero, so
+// both networks answer as before whatever the new inputs are. 0, or -1 when a slice is short or `to` is under `from`.
+pub fn grown[&a, &b](old: &a [float], from: int, new: &!b [float], to: int) -> [] int {
+    if from < 1 || to < from || len(old) < count(from) || len(new) < count(to) {
+        return 0 - 1;
+    }
+    let h = hidden();
+    var o = 0;
+    var n = 0;
+    var net_ = 0;
+    while net_ < 2 {
+        var r = 0;
+        while r < h {
+            var c = 0;
+            while c < to {
+                if c < from {
+                    new[n] = old[o];
+                    o = o + 1;
+                } else {
+                    new[n] = 0.0;
+                }
+                n = n + 1;
+                c = c + 1;
+            }
+            r = r + 1;
+        }
+        var rest = h + h * h + h + h + 1;
+        if net_ == 0 {
+            rest = h + h * h + h + actions() * h + actions() + actions();
+        }
+        var k = 0;
+        while k < rest {
+            new[n] = old[o];
+            n = n + 1;
+            o = o + 1;
+            k = k + 1;
+        }
+        net_ = net_ + 1;
     }
     return 0;
 }
