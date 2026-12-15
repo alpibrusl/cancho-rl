@@ -818,6 +818,39 @@ generator's scale was 1/m1 where the published one is 1/(m1 + 1).
 Also [read]: torch's seed 1 policy, converted by `scripts/c2_convert.py`, is scored by `reach_ppo eval` as torch
 scores it on two evaluation seeds and 9 micrometres apart on the third (float32 against binary64).
 
-**What is still torch [read].** Nothing in training. cancho-os `train/round.sh` still calls `c1_reach_ppo.py` and
-`c1_export.py`, whose `inputs.txt` and `expected.txt` (the judge of the board's pass) are torch's actions:
-step 3 is that script on `reach_ppo`, with the judge's actions from a second implementation that is not torch.
+**What is still torch [read].** Nothing in training; section 55 moves cancho-os's round.
+
+## 55. Twelve seeds, the precision found to matter, and cancho-os's round without torch (2026-12-15)
+
+**Twelve seeds [read: seeds 1 to 12, 200 updates each, as section 54; the mean final distance over the three
+evaluation seeds, mm].**
+
+| trainer | seeds 1 to 12 | mean | sd |
+|---|---|---|---|
+| `reach_ppo`, cancho, binary64 | 6.68 5.95 5.85 6.47 6.87 5.15 5.80 6.88 7.18 6.93 6.80 5.85 | 6.37 | 0.63 |
+| `c1_reach_ppo.py`, torch, float32 | 5.82 5.54 5.85 6.62 6.26 5.80 5.51 5.98 6.37 5.53 4.76 5.93 | 5.83 | 0.48 |
+| the same script in float64 | 6.49 5.37 6.18 7.12 7.60 5.64 5.15 7.07 6.30 7.12 7.17 6.89 | 6.51 | 0.79 |
+
+Section 54's four seeds could not tell; twelve do. cancho's policies end 0.54 mm behind torch's as it is (t 2.35).
+Against torch in float64 they are 0.14 mm ahead (t -0.5): no difference. torch in float64 is itself 0.68 mm behind
+torch in float32 (t 2.5). The float64 script is `c1_reach_ppo.py` with every `np.float32` made `np.float64` and
+`torch.set_default_dtype(torch.float64)`, nothing else [read].
+
+**What it means [derived].** The trainer here is torch's, as far as twelve seeds see, when torch counts as it does.
+The 9% is the arithmetic: on this task, training in float32 ends closer than training in float64. Why is
+**[unknown]**: nothing was measured that explains it (rounding acting as noise on small gradients is a guess, not a
+finding). Two ways on, neither taken: train in binary32 here (cancho has `f32` slices; the update would be checked
+against torch in float32 to a looser bound), or leave it, since on the arm the difference between policies has been
+decided by the gate, not by tenths of a millimetre in the simulator. Not looked at: whether it holds with 13 inputs
+or from a trained start.
+
+**From a trained start [read: cancho-os docs/rounds.md, "Training without torch"].** Round 5 replayed from round 4's
+policy (1.65 mm in the simulator): 400 updates on the family end 2.26 and 1.99 mm here, 1.98 and 1.63 mm with torch
+that day. Neither improved on the start; two seeds.
+
+**cancho-os's round [read].** `reach_ppo weights PARAMS OUT` writes the board's file from saved parameters (checked
+for 8 and 13 inputs; a fault that wrote 13 as 8 was not caught by the first check and is by the second). With it
+cancho-os `train/round.sh` trains and exports with `reach_ppo` alone: round 4's policy converted by
+`scripts/c2_convert.py` gives a weights file byte for byte the one `c1_export.py` wrote. `c1_export.py`'s
+`inputs.txt` and `expected.txt` are fixtures already kept in cancho-robot and cancho-os and are not made by a round.
+torch is now only where the design allows it: scripts that compare.
