@@ -200,6 +200,63 @@ fn backward[&p, &g, &x, &a, &b, &y, &c, &d](p: &p [float], grad: &!g [float], at
     return 0;
 }
 
+// How many numbers a row's two forward passes leave: the policy's two hidden layers and five means, then the
+// value's two hidden layers and its one output.
+pub fn kept() -> [] int {
+    return 4 * hidden() + actions() + 1;
+}
+
+// The two forward passes of the row at batch[at ..], into a[ao .. ao + kept()]. It is what `loss` computes for a row
+// before it takes the gradient; `loss_given` takes it from here instead, so that rows can be shared out
+// (lib/rl/par.cho) and the numbers are the same to the bit.
+pub fn passes[&p, &b, &a](p: &p [float], n_in: int, batch: &b [float], at: int, a: &!a [float], ao: int) -> [] int {
+    let h = hidden();
+    let k = actions();
+    region s {
+        let h1 = alloc_slice[s](h, 0.0);
+        let h2 = alloc_slice[s](h, 0.0);
+        let y = alloc_slice[s](k, 0.0);
+        forward(p, 0, n_in, k, batch, at, h1, h2, y);
+        var i = 0;
+        while i < h {
+            a[ao + i] = h1[i];
+            a[ao + h + i] = h2[i];
+            i = i + 1;
+        }
+        i = 0;
+        while i < k {
+            a[ao + 2 * h + i] = y[i];
+            i = i + 1;
+        }
+        forward(p, value_at(n_in), n_in, 1, batch, at, h1, h2, y);
+        i = 0;
+        while i < h {
+            a[ao + 2 * h + k + i] = h1[i];
+            a[ao + 3 * h + k + i] = h2[i];
+            i = i + 1;
+        }
+        a[ao + 4 * h + k] = y[0];
+    }
+    return 0;
+}
+
+// One network's part of what `passes` left at a[ao ..]: the two hidden layers and `n_out` outputs.
+fn taken[&a, &b, &c, &y](a: &a [float], ao: int, h1: &!b [float], h2: &!c [float], y: &!y [float], n_out: int) -> [] int {
+    let h = hidden();
+    var i = 0;
+    while i < h {
+        h1[i] = a[ao + i];
+        h2[i] = a[ao + h + i];
+        i = i + 1;
+    }
+    i = 0;
+    while i < n_out {
+        y[i] = a[ao + 2 * h + i];
+        i = i + 1;
+    }
+    return 0;
+}
+
 // The loss of `rows` rows of `batch` and its gradient by every parameter, into `grad` (count(n_in) numbers, written
 // over). out[0] the policy's loss, out[1] the value's, out[2] the entropy, out[3] the whole:
 //
@@ -210,11 +267,11 @@ fn backward[&p, &g, &x, &a, &b, &y, &c, &d](p: &p [float], grad: &!g [float], at
 //     whole          policy + value - entropy_weight x entropy
 //
 // 0, or -1 when a slice is short or there are fewer than two rows.
-pub fn loss[&p, &b, &g, &o](p: &p [float], n_in: int, batch: &b [float], rows: int, clip: float, entropy_weight: float, grad: &!g [float], out: &!o [float]) -> [] int {
+fn loss_of[&p, &b, &g, &o, &q](p: &p [float], n_in: int, batch: &b [float], rows: int, clip: float, entropy_weight: float, grad: &!g [float], out: &!o [float], given: &q [float], have: bool) -> [] int {
     let n = count(n_in);
     let w = row(n_in);
     let k = actions();
-    if n_in < 1 || rows < 2 || len(p) < n || len(grad) < n || len(batch) < rows * w || len(out) < 4 {
+    if n_in < 1 || rows < 2 || len(p) < n || len(grad) < n || len(batch) < rows * w || len(out) < 4 || have && len(given) < rows * kept() {
         return 0 - 1;
     }
     var i = 0;
@@ -253,7 +310,11 @@ pub fn loss[&p, &b, &g, &o](p: &p [float], n_in: int, batch: &b [float], rows: i
         i = 0;
         while i < rows {
             let at = i * w;
-            forward(p, 0, n_in, k, batch, at, h1, h2, y);
+            if have {
+                taken(given, i * kept(), h1, h2, y, k);
+            } else {
+                forward(p, 0, n_in, k, batch, at, h1, h2, y);
+            }
             var lp = 0.0;
             var j = 0;
             while j < k {
@@ -294,7 +355,11 @@ pub fn loss[&p, &b, &g, &o](p: &p [float], n_in: int, batch: &b [float], rows: i
                 j = j + 1;
             }
             backward(p, grad, 0, n_in, k, batch, at, h1, h2, dy, d1, d2);
-            forward(p, vf, n_in, 1, batch, at, h1, h2, y);
+            if have {
+                taken(given, i * kept() + 2 * hidden() + k, h1, h2, y, 1);
+            } else {
+                forward(p, vf, n_in, 1, batch, at, h1, h2, y);
+            }
             let e = y[0] - batch[at + n_in + k + 2];
             loss_v = loss_v + 0.5 * e * e;
             dy[0] = e * each;
@@ -314,6 +379,15 @@ pub fn loss[&p, &b, &g, &o](p: &p [float], n_in: int, batch: &b [float], rows: i
     out[2] = entropy;
     out[3] = out[0] + out[1] - entropy_weight * entropy;
     return 0;
+}
+
+pub fn loss[&p, &b, &g, &o](p: &p [float], n_in: int, batch: &b [float], rows: int, clip: float, entropy_weight: float, grad: &!g [float], out: &!o [float]) -> [] int {
+    return loss_of(p, n_in, batch, rows, clip, entropy_weight, grad, out, batch[0..0], false);
+}
+
+// `loss` with every row's forward passes already made: `given` is rows x kept() numbers, a row what `passes` leaves.
+pub fn loss_given[&p, &b, &g, &o, &q](p: &p [float], n_in: int, batch: &b [float], rows: int, clip: float, entropy_weight: float, grad: &!g [float], out: &!o [float], given: &q [float]) -> [] int {
+    return loss_of(p, n_in, batch, rows, clip, entropy_weight, grad, out, given, true);
 }
 
 // The square root of the sum of the squares of the first `n` numbers.

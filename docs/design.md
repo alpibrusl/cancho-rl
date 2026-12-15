@@ -982,7 +982,9 @@ updates about 12 for 28. torch alone took 107 s for 200 (section 49), so this is
 
 **The same bits [read].** The output files of the three `ppo steps` runs above are byte for byte the ones the code
 before wrote. `reach_ppo train --seed 1 --updates 3`, with and without `--f32`, writes the same `policy.f64` as
-before. The gate passes, with sections 53, 54 and 57's checks unchanged.
+before. Seed 1 trained for 200 updates writes the `policy.f64` and `eval.txt` kept from section 55's run of
+the first trainer, byte for byte, and with `--f32` section 57's. The gate passes, with sections 53, 54 and 57's
+checks unchanged.
 
 **Faults planted [read].** Fourteen in the new loops, one at a time, against `scripts/c2_update.py` and
 `scripts/c2_f32.py`: a neighbour's weights or bias, the single loop's bias, a gradient from the wrong layer or
@@ -992,5 +994,46 @@ outputs to the single loop, which gives the same numbers.
 **What is left [derived from the same sample].** After the change more than half of the update's time is tanh
 (`std.math`'s, fdlibm's through `expm1`): 256 a row, a million an update of a minibatch. Its bits are the library's
 and are not changed here. The forward pass of each row does not depend on any other row, so threads could share it
-out and leave the gradient's sums in one order, which keeps the bits; that is the next step, not taken here.
+out and leave the gradient's sums in one order, which keeps the bits: section 59.
+
+## 59. The forward passes on threads, to the bit (2026-12-15)
+
+**What was built [read: `lib/rl/par.cho`, `lib/rl/ppo.cho`].** A row's two forward passes depend on no other row.
+`ppo.passes` makes them for one row and leaves the hidden layers and outputs (262 numbers); `ppo.loss_given` is
+`ppo.loss` taking them from there. `par.loss` shares a minibatch's rows over up to eight threads, in order and as
+evenly as they go, each thread a job with its own copy of the parameters, its own copy of its rows and its own room;
+nothing is shared while they run. One thread then takes the gradient row after row as before. Every sum that has an
+order keeps it, so the numbers do not depend on the number of threads. `reach_ppo train --threads N` (1 to 8, binary64
+only) and the ninth setting of `ppo` use it. Without the option nothing runs on a second thread.
+
+**The same bits [read].** `ppo loss` and `ppo steps` with 1, 2, 3, 5 and 8 threads write the bytes written with none,
+for 4,096, 517, 5 and 2 rows (`scripts/c2_update.py`, 17 checks). Section 54's training of a family with `--held`
+and `--init`, run again with `--threads 3`, writes the same parameters, weights, evaluation and experience
+(`scripts/c2_loop.py`, 25 checks). Seed 1 trained for 200 updates with eight threads writes the `policy.f64` of
+section 55's run of the first trainer, byte for byte.
+
+**Measured [read: this machine, 12 fast cores, one run alone].**
+
+| | no threads | 2 | 4 | 8 |
+|---|---|---|---|---|
+| `ppo steps`, 40 updates of 4,096 rows, 8 inputs, with its files | 1.79 s | 1.06 s | 0.76 s | 0.67 s |
+| `reach_ppo train`, 10 updates and the evaluation | 18.6 s | | 12.5 s | 11.5 s |
+| `reach_ppo train`, 200 updates and the evaluation | 353 s (two runs at once) | | | 215 s |
+
+A run of 200 updates is 3 minutes 35 seconds where section 54 measured 820 to 870 s: four times faster, a round's
+400 updates about 7 minutes for 28. torch alone took 107 s for 200, so this is twice torch's time. The eight threads
+use 374 s of processor for the 215 s: what is left is one thread's, the gradient pass, the experience and the copies.
+
+**Faults planted [read].** Fifteen, one at a time, against the two scripts: rows left over given to no job, a job
+begun in the wrong place or given another's rows, a parameter not copied, passes gathered in the wrong place or not
+gathered, a layer kept or taken from the wrong place, the trainer's threads with another clip, a pool too small.
+Fourteen failed a check. The one that did not makes the tool ignore its threads: the numbers are the same by
+construction, so no check of numbers can see it; only the time does.
+
+**A limit of the compiler met [read: compiler 431f7628].** A function that starts a sixth thread from its own
+reference parameters is refused ("the compiler has no code for what is here"); five are accepted, and eight started
+from the fields of one struct are. `par.cho` starts its threads from the pool's fields. Not reported yet.
+
+**Not done [read].** `--f32` has no threads. The experience (the simulator and the policy on 256 environments) is
+one thread's. cancho-os `train/round.sh` does not pass `--threads` yet.
 

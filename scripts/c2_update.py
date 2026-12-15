@@ -140,4 +140,24 @@ wrong = [k for k, v in cases.items() if run("loss", *v, out).returncode != 2 or 
 wrong += ["no command"] if run().returncode != 2 else []
 wrong += ["gae of the wrong length"] if run("gae", put("s4", [3, 2, 0.99, 0.95]), put("i2", np.zeros(13)), out).returncode != 2 else []
 say(not wrong and run("loss", *good, out).returncode == 0, "eight things that are not an update are refused with status 2 and nothing written" + (": " + ", ".join(wrong) if wrong else ""))
+
+# threads (lib/rl/par.cho, docs/design.md section 59): the ninth setting shares the rows' forward passes over that
+# many threads, and every file is the one written without them, byte for byte
+differ = []
+for n_in, rows, steps, seed in ((8, 517, 6, 31), (13, 4096, 2, 32), (8, 5, 3, 33), (13, 2, 3, 34)):
+    pi, vf, log_std, params = nets(n_in, seed)
+    b = batch(n_in, rows, pi, log_std, seed + 100)
+    pp = put("p", flat(params)); bp = put("b", torch.cat([b[0], b[1], b[2][:, None], b[3][:, None], b[4][:, None]], 1).numpy())
+    plain = {}
+    for cmd in ("loss", "steps"):
+        o = os.path.join(d, "t0" + cmd); run(cmd, put("s", [n_in, 0.2, 0.01, 3e-4, 1e-5, 0.5, steps, 0, 0]), pp, bp, o); plain[cmd] = open(o, "rb").read()
+    for threads in (1, 2, 3, 5, 8):
+        for cmd in ("loss", "steps"):
+            o = os.path.join(d, "tn"); done = run(cmd, put("s", [n_in, 0.2, 0.01, 3e-4, 1e-5, 0.5, steps, 0, threads]), pp, bp, o)
+            if done.returncode != 0 or open(o, "rb").read() != plain[cmd] or len(plain[cmd]) < 32:
+                differ.append("%s, %d inputs, %d rows, %d threads" % (cmd, n_in, rows, threads))
+say(not differ, "with 1, 2, 3, 5 and 8 threads the loss, every gradient and the parameters after some updates are the bytes written with none (4,096, 517, 5 and 2 rows)" + (": " + "; ".join(differ[:4]) if differ else ""))
+out = os.path.join(d, "r9")
+say(run("loss", put("s", [8, 0.2, 0, 3e-4, 1e-5, 0.5, 1, 0, 9]), good[1], good[2], out).returncode == 2 and run("loss", put("s", [8, 0.2, 0, 3e-4, 1e-5, 0.5, 1, 1, 2]), good[1], good[2], out).returncode == 2
+    and not os.path.exists(out), "nine threads, and threads in binary32, are refused")
 sys.exit(1 if bad else 0)

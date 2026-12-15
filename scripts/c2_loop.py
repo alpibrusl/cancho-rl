@@ -227,6 +227,10 @@ args = ["train", d1, "--seed", SEED, "--updates", 1, "--envs", E, "--horizon", T
 done = run(TRAIN, *args)
 if done.returncode != 0:
     say(False, "the training to go over failed: " + done.stderr[:300]); sys.exit(1)
+d1t = tempfile.mkdtemp(prefix="c2lt_")
+done = run(TRAIN, *(args[:1] + [d1t] + args[2:] + ["--threads", 3]))
+say(done.returncode == 0 and all(open(os.path.join(d1, f), "rb").read() == open(os.path.join(d1t, f), "rb").read() for f in ("policy.f64", "weights.txt", "eval.txt", "rows.f64", "traj.f64")),
+    "that training with `--threads 3` writes the same parameters, weights, evaluation and experience, byte for byte")
 P = grown(P0, 8, 13); W = 13 + 8; ALL = T * E
 rows = f64(os.path.join(d1, "rows.f64")).reshape(ALL, W); traj = f64(os.path.join(d1, "traj.f64"))
 rew = traj[:ALL].reshape(T, E); over = traj[ALL:2 * ALL].reshape(T, E); val = traj[2 * ALL:].reshape(T + 1, E)
