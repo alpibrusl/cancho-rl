@@ -10,6 +10,6 @@ out = "build/rl"
 
 [[bin]]
 name = "ppo"
-sources = ["lib/rl/ppo", "lib/rl/text", "tools/ppo/main"]
+sources = ["lib/rl/draw", "lib/rl/ppo", "lib/rl/text", "tools/ppo/main"]
 std = true
 out = "build/ppo"

@@ -745,3 +745,79 @@ the loop itself (the rollout through `reach`, the sampling, the minibatches, `--
 **Next [derived].** Step 2: the loop in cancho, `reach` called in-process (section 49), a generator of its own for
 the actions and the shuffles, the policy written in the text `c1_export.py` writes, so the board's `policy.cho` reads
 it unchanged. Step 3: cancho-os `train/round.sh` calls it, and torch is left only where it compares.
+
+## 54. C2, step 2: the reach trainer in cancho; its exit fixed before it is run (2026-12-15)
+
+**What was built [read].** `tools/reach_ppo/main.cho`: `reach_ppo train` and `reach_ppo eval`. It is
+`scripts/c1_reach_ppo.py` with nothing of torch: cancho-robot's `reach` is called in this process (its sources are
+given to the build, no pipe), the update is section 53's, and the numbers are drawn by `lib/rl/draw.cho`
+(L'Ecuyer's MRG32k3a, a normal by Box and Muller, a shuffle by Fisher and Yates). `--held`, `--model`, `--models`,
+`--init` are C1's. It writes the parameters (`policy.f64`) and the policy as the board reads it (`weights.txt`, the
+text `c1_export.py` writes). An observation, a reward and an action are rounded as `reach_env` prints and reads
+them, so that a policy meets here exactly what it meets behind the pipe, and one evaluation can be held to the other.
+
+**What it cannot equal [derived].** torch works in float32 and draws from its own generator. A run here is not a
+torch run number for number, and no check asks that.
+
+**The exit, fixed now, before the runs.** Two training seeds (1 and 2) of 200 updates of 30,720 cycles on the
+source's model, 8 inputs, here and with `scripts/c1_reach_ppo.py` today on the same cancho-robot sources. Scored as
+C1 is: the first episode of 200 environments at seeds 1, 1001, 2001, the mean action.
+
+- **C1's own pass:** both cancho policies' mean final distance under 13 mm (the scripted policy's) on all three
+  evaluation seeds, and no request refused.
+- **Equal to torch's:** each cancho seed's final distance, averaged over the three evaluation seeds, no more than
+  10% above the worse of torch's two.
+- **The same evaluation:** for a policy trained here, `reach_ppo eval` prints the three lines a second
+  implementation prints (numpy in float64 over `reach_env`'s pipe, `scripts/c2_loop.py`), byte for byte.
+
+**Also reported**, not part of the pass: the mean reward at updates 50, 100, 150 and 200 beside torch's, and the
+wall time. A run that fails is the result, written here.
+
+**The runs [read: 2026-12-15, cancho-robot at 50a5354, compiler 431f7628, torch 2.15 on CPU; four runs at a time on
+one machine, so the wall times are not clean].** 200 updates of 30,720 cycles, 8 inputs, the source's model. Final
+distance in mm at evaluation seeds 1, 1001, 2001, and their mean; within 1 cm of 600; refused:
+
+| seed | `reach_ppo` (cancho) | `c1_reach_ppo.py` (torch) |
+|---|---|---|
+| 1 | 6.8, 6.5, 6.7: **6.68**; 504; 0 | 5.3, 6.0, 6.1: **5.83**; 537; 0 |
+| 2 | 5.7, 5.9, 6.3: **5.95**; 537; 0 | 5.0, 5.7, 5.9: **5.54**; 561; 30 |
+| 3 | 5.7, 6.0, 5.9: **5.85**; 535; 0 | 5.6, 6.1, 5.9: **5.85**; 531; 0 |
+| 4 | 6.3, 6.7, 6.4: **6.47**; 512; 0 | 6.3, 6.9, 6.6: **6.62**; 507; 0 |
+
+- **C1's own pass: passed.** Both policies (and the two later ones) end under 13 mm on every evaluation seed, with
+  no request refused.
+- **Equal to torch's, as fixed: FAILED for seed 1.** The bound was 10% above the worse of torch's seeds 1 and 2,
+  6.41 mm; cancho's seed 2 is 5.95, its seed 1 is 6.68, 15% above. That is the result of the exit as written.
+- **The same evaluation: passed** (`scripts/c2_loop.py`, below).
+
+**What seeds 3 and 4 add [read; run after the result above, not part of the exit].** The bound was tighter than
+torch's own spread: torch's seed 4 ends 20% behind its seed 2. Over four seeds each, cancho's means are 5.85 to 6.68
+(mean 6.24) and torch's 5.54 to 6.62 (mean 5.96): the ranges overlap, cancho's worst is 1% behind torch's worst, and
+a difference of 0.28 mm between means whose own spread is 0.4 to 0.5 mm is not shown at four seeds [derived]. A
+small real cost of this trainer is not ruled out either. The mean reward in training is inside torch's at every
+point looked at: at updates 50, 100, 150, 200, cancho -0.0137 to -0.0141, -0.0120 to -0.0124, -0.0115 to -0.0118,
+-0.0112 to -0.0115; torch -0.0137 to -0.0170, -0.0121 to -0.0146, -0.0115 to -0.0133, -0.0113 to -0.0122.
+
+**Wall time [read].** 820 to 870 s a run here against 155 to 275 s for torch (107 s alone, section 49): three to
+five times slower, 4.2 s an update, of which the 40 steps of Adam are about 3.6 s (0.09 s a minibatch of 4,096 rows,
+one core, binary64, a bounds check an access). The two backends of the compiler give the same parameters bit for
+bit and the same time. It is slower and it is enough: a round's 400 updates are half an hour.
+
+**The second implementation [read: `scripts/c2_loop.py build/ppo build/reach_ppo build/reach_env`, 22 checks, 21
+without torch].** numpy over `reach_env`'s pipe. The generator against its published first numbers and bit for bit
+over 100,000; the starting parameters; the growth from 8 to 13 inputs. The evaluation's three lines byte for byte,
+for 8 and 13 inputs, another model, the basket. And one whole update of 130 cycles of 11 environments on a family of
+three models with `--held` and `--init`, from the experience `--dump` leaves: every observation, reward and end is
+what `reach_env` gives for the actions taken; every action is the mean plus the spread times the next normal of the
+generator's stream; the log-probabilities, the values, the advantages; and the parameters after two epochs of
+minibatches are torch's in float64 to 1e-9 of how far they moved. 23 faults were planted in the trainer, the
+generator and the start, one at a time: 22 failed a check, and the one that did not was a line written twice
+(the request put at rest in two places), now written once and seen failing. One fault was found, not planted: the
+generator's scale was 1/m1 where the published one is 1/(m1 + 1).
+
+Also [read]: torch's seed 1 policy, converted by `scripts/c2_convert.py`, is scored by `reach_ppo eval` as torch
+scores it on two evaluation seeds and 9 micrometres apart on the third (float32 against binary64).
+
+**What is still torch [read].** Nothing in training. cancho-os `train/round.sh` still calls `c1_reach_ppo.py` and
+`c1_export.py`, whose `inputs.txt` and `expected.txt` (the judge of the board's pass) are torch's actions:
+step 3 is that script on `reach_ppo`, with the judge's actions from a second implementation that is not torch.
