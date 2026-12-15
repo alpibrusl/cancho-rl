@@ -83,7 +83,7 @@ else
     echo "skip adamw_check: torch is not installed"
 fi
 # `ppo`, the control track's update (lib/rl/ppo.cho, docs/design.md section 53): built always; held to torch's in float64 when torch is here
-"$C" build --std lib/rl/draw.cho lib/rl/ppo.cho lib/rl/text.cho tools/ppo/main.cho -o build/ppo || { echo "FAIL ppo does not build"; fail=1; }
+"$C" build --std lib/rl/draw.cho lib/rl/ppo.cho lib/rl/ppo32.cho lib/rl/text.cho tools/ppo/main.cho -o build/ppo || { echo "FAIL ppo does not build"; fail=1; }
 ./build/ppo 2>&1 | grep -q '^ppo: the commands are' || { echo "FAIL ppo usage"; fail=1; }
 if python3 -c 'import torch' 2>/dev/null; then
     python3 scripts/c2_update.py build/ppo > work/c2_update.txt 2>&1 || { echo "FAIL c2_update"; grep FAIL work/c2_update.txt; fail=1; }
@@ -105,6 +105,13 @@ if [ -n "${ROBOT:-}" ] && python3 -c 'import numpy' 2>/dev/null; then
         "$ROBOT/src/so101.cho" "$ROBOT/src/calibration.cho" "$ROBOT/src/safety.cho" -o build/sim_driver || { echo "FAIL sim_driver does not build"; fail=1; }
     python3 scripts/c2_targets.py build/reach_ppo build/reach_env build/sim_driver > work/c2_targets.txt 2>&1 || { echo "FAIL c2_targets"; grep FAIL work/c2_targets.txt; fail=1; }
     [ "$(grep -c '^ok' work/c2_targets.txt)" = 13 ] || { echo "FAIL c2_targets: not 13 checks"; fail=1; }
+    # binary32 (lib/rl/ppo32.cho, `reach_ppo train --f32`, section 57) against torch's float32 and numpy's, when torch is here
+    if python3 -c 'import torch' 2>/dev/null; then
+        python3 scripts/c2_f32.py build/ppo build/reach_ppo > work/c2_f32.txt 2>&1 || { echo "FAIL c2_f32"; grep FAIL work/c2_f32.txt; fail=1; }
+        [ "$(grep -c '^ok' work/c2_f32.txt)" = 30 ] || { echo "FAIL c2_f32: not 30 checks"; fail=1; }
+    else
+        echo "skip c2_f32: torch is not installed"
+    fi
 else
     echo "skip c2_loop: set ROBOT to a cancho-robot checkout (and have numpy) to run it"
 fi

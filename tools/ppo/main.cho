@@ -15,11 +15,13 @@ edition 9;
 //     ppo grown FROM TO PARAMS OUT             parameters of FROM inputs as parameters of TO
 //
 // Every file is binary64, little-endian, nothing else. SETTINGS for `loss` and `steps` is nine numbers: the inputs,
-// the clip, the entropy's weight, the learning rate, Adam's eps, the most a gradient's norm may be, the steps, and two
-// not used; for `gae` four: the steps, the environments, gamma, lambda. Status 0, or 2 with a line on standard error.
+// the clip, the entropy's weight, the learning rate, Adam's eps, the most a gradient's norm may be, the steps, 1 for
+// binary32 (lib/rl/ppo32.cho; the numbers in the files stay binary64, each a binary32 widened) and one not used; for
+// `gae` four: the steps, the environments, gamma, lambda, and a fifth of 1 for binary32. Status 0, or 2 with a line on standard error.
 
 import rl.draw;
 import rl.ppo;
+import rl.ppo32;
 import rl.text;
 import std.buffer;
 import std.io;
@@ -136,10 +138,12 @@ fn update[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs("
     var status = 0;
     var n_in = 0;
     var steps = 0;
+    var single = false;
     borrow set as &s in {
         if sn == 9 {
             n_in = truncate(0.5 + contents(s)[0]);
             steps = truncate(0.5 + contents(s)[6]);
+            single = contents(s)[7] > 0.5;
         }
     }
     if sn != 9 || n_in < 1 || n_in > 64 || steps < 1 || steps > 100000 {
@@ -167,13 +171,22 @@ fn update[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs("
                                     if many {
                                         var t = 1;
                                         while t <= steps {
-                                            ppo.loss(contents(p), n_in, contents(b), rows, st[1], st[2], contents(gr), contents(sd)[steps..steps + 4]);
-                                            contents(sd)[t - 1] = ppo.adam(contents(p), contents(mm), contents(vv), contents(gr), n, t, st[3], st[4], st[5]);
+                                            if single {
+                                                ppo32.loss(contents(p), n_in, contents(b), rows, st[1], st[2], contents(gr), contents(sd)[steps..steps + 4]);
+                                                contents(sd)[t - 1] = ppo32.adam(contents(p), contents(mm), contents(vv), contents(gr), n, t, st[3], st[4], st[5]);
+                                            } else {
+                                                ppo.loss(contents(p), n_in, contents(b), rows, st[1], st[2], contents(gr), contents(sd)[steps..steps + 4]);
+                                                contents(sd)[t - 1] = ppo.adam(contents(p), contents(mm), contents(vv), contents(gr), n, t, st[3], st[4], st[5]);
+                                            }
                                             t = t + 1;
                                         }
                                         wrote = keep(heap, fs, arg(args, 5), contents(p), n, contents(sd), steps);
                                     } else {
-                                        ppo.loss(contents(p), n_in, contents(b), rows, st[1], st[2], contents(gr), contents(sd));
+                                        if single {
+                                            ppo32.loss(contents(p), n_in, contents(b), rows, st[1], st[2], contents(gr), contents(sd));
+                                        } else {
+                                            ppo.loss(contents(p), n_in, contents(b), rows, st[1], st[2], contents(gr), contents(sd));
+                                        }
                                         wrote = keep(heap, fs, arg(args, 5), contents(sd), 4, contents(gr), n);
                                     }
                                 }
@@ -225,13 +238,17 @@ fn gae[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""))
     var status = 0;
     var steps = 0;
     var envs = 0;
+    var single = false;
     borrow set as &s in {
-        if sn == 4 {
+        if sn == 4 || sn == 5 {
             steps = truncate(0.5 + contents(s)[0]);
             envs = truncate(0.5 + contents(s)[1]);
         }
+        if sn == 5 {
+            single = contents(s)[4] > 0.5;
+        }
     }
-    if sn != 4 || steps < 1 || envs < 1 || steps > 1000000 || envs > 1000000 || n != (3 * steps + 1) * envs {
+    if sn != 4 && sn != 5 || steps < 1 || envs < 1 || steps > 1000000 || envs > 1000000 || n != (3 * steps + 1) * envs {
         status = refuse(io, "SETTINGS is the steps, the environments, gamma and lambda, and IN rewards, ends and values for them");
     } else {
         var adv = box_slice(heap, steps * envs, 0.0);
@@ -242,7 +259,11 @@ fn gae[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""))
                 borrow mut adv as &!a in {
                     borrow mut ret as &!r in {
                         let all = contents(x);
-                        ppo.gae(all[0..steps * envs], all[steps * envs..2 * steps * envs], all[2 * steps * envs..n], steps, envs, contents(s)[2], contents(s)[3], contents(a), contents(r));
+                        if single {
+                            ppo32.gae(all[0..steps * envs], all[steps * envs..2 * steps * envs], all[2 * steps * envs..n], steps, envs, contents(s)[2], contents(s)[3], contents(a), contents(r));
+                        } else {
+                            ppo.gae(all[0..steps * envs], all[steps * envs..2 * steps * envs], all[2 * steps * envs..n], steps, envs, contents(s)[2], contents(s)[3], contents(a), contents(r));
+                        }
                         wrote = keep(heap, fs, arg(args, 4), contents(a), steps * envs, contents(r), steps * envs);
                     }
                 }

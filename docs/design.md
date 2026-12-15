@@ -844,6 +844,10 @@ against torch in float32 to a looser bound), or leave it, since on the arm the d
 decided by the gate, not by tenths of a millimetre in the simulator. Not looked at: whether it holds with 13 inputs
 or from a trained start.
 
+**Corrected 2026-12-15 [read: section 57].** "The 9% is the arithmetic" is not what the next measurement shows.
+The same twelve seeds trained here in binary32 end at 6.25 mm, where binary64 ended at 6.37: the width alone moves
+nothing that twelve seeds see. What separates torch in float32 from the other three rows is not known.
+
 **From a trained start [read: cancho-os docs/rounds.md, "Training without torch"].** Round 5 replayed from round 4's
 policy (1.65 mm in the simulator): 400 updates on the family end 2.26 and 1.99 mm here, 1.98 and 1.63 mm with torch
 that day. Neither improved on the start; two seeds.
@@ -882,3 +886,66 @@ recorded depends on it; a round replayed from kept training outputs does not use
 **What Python still does in a round [read].** `reach_real.py` in cancho-robot's tests scores the arm's episodes
 against the simulator: a judge. `c1_reach_plan.py` and `c1_family.py` stay as the second implementations the check
 runs against and reads from.
+
+## 57. Training in binary32: built, held to torch and numpy, and it does not close the gap (2026-12-15)
+
+**Why [read: section 55].** Twelve seeds put this trainer 0.54 mm behind torch as it is (float32) and level with torch
+in float64, and section 55 concluded the arithmetic was the cause. The way to test that is to train in binary32
+here.
+
+**What was built [read].** `lib/rl/ppo32.cho`: `loss`, `adam` and `gae` of `lib/rl/ppo.cho` with the same arguments,
+every sum, product and quotient a binary32 one (the compiler's `f32`; tanh, exp and the logarithm are binary64's
+rounded once). The slices stay `[float]`, each number a binary32 widened, so a caller keeps one set of arrays and
+files. `reach_ppo train --f32` uses it: what is seen and the reward are rounded once, the action is the binary32
+mean plus the spread times the normal drawn, its log-probability torch's `Normal.log_prob` expression, the
+advantages numpy's loop of `c1_reach_ppo.py`. Where torch's order of adding is its own and accurate (a mean or a
+norm over a batch) it is binary64 rounded once; a layer's sum and a gradient's sum over the rows are binary32,
+in order. `ppo` takes a setting for it (the eighth of nine for `loss` and `steps`, a fifth for `gae`). Without
+`--f32` nothing changed: section 54's checks pass as before. The evaluation at the end is binary64's on the binary32
+parameters.
+
+**Checked [read: `scripts/c2_f32.py build/ppo build/reach_ppo`, 30 checks, in the gate when torch is here].**
+
+- Against torch in float32, on section 53's batches: the loss's four numbers to 1e-7 of the largest, every gradient
+  to 8e-7 (bounds 1e-6 and 1e-5); 25 and 10 updates in a row, the parameters after to 2.5e-5 of how far they moved
+  (bound 1e-3). torch adds a matrix product in its own order, so this is a bound and not the bit.
+- Against numpy in float32 written in this file's order: the loss and every gradient **bit for bit** (8 inputs 64
+  rows, 13 inputs 300 rows: 0 of 9,871 and 0 of 10,511 numbers differ); one step of Adam from the tool's gradient
+  bit for bit, clipped and not; the advantages bit for bit, with a second gamma and lambda.
+- Every number written under the setting is a binary32, and without it is not.
+- The trainer, from what `--f32 --dump` leaves for one update of 8 and of 13 inputs: everything seen, drawn,
+  rewarded and learnt is a binary32; each action is the binary32 mean plus the spread times the generator's next
+  normal, and each log-probability and value numpy's, bit for bit; the advantages bit for bit; the parameters after
+  numpy's to a hundredth of the step.
+
+Forty faults were planted one at a time, thirty in the update and ten in the trainer: a sum left in binary64, a
+product in another order, a constant rounded twice, the setting ignored, and section 53's twelve. 38 failed a check.
+The two that did not are the same arithmetic written otherwise (twice a square in the other order, where doubling is
+exact; a sum of two binary32 taken in binary64 and rounded, which is the binary32 sum).
+
+**The twelve seeds [read: seeds 1 to 12, 200 updates, as section 55; cancho-robot at 47fb1c0, compiler 431f7628;
+six runs at a time].** The mean final distance over the three evaluation seeds, mm:
+
+| trainer | seeds 1 to 12 | mean | sd |
+|---|---|---|---|
+| `reach_ppo --f32`, cancho, binary32 | 5.63 6.48 6.30 5.45 5.80 6.69 6.58 7.58 6.28 5.99 6.23 6.05 | 6.25 | 0.56 |
+| `reach_ppo`, cancho, binary64 (section 55) | | 6.37 | 0.63 |
+| `c1_reach_ppo.py`, torch, float32 (section 55) | | 5.83 | 0.48 |
+| the same script in float64 (section 55) | | 6.51 | 0.79 |
+
+No request refused in any evaluation; 457 to 550 of 600 episodes end within 1 cm. The mean reward at updates 50,
+100, 150, 200 is -0.0135 to -0.0161, -0.0119 to -0.0127, -0.0115 to -0.0120, -0.0111 to -0.0116.
+
+**What it says [derived].** Binary32 here is 0.11 mm ahead of binary64 here (t -0.5): no difference. It is 0.42 mm
+behind torch in float32 (t 2.0), as binary64 was 0.54 behind (t 2.35). So the width of the arithmetic is not what
+puts torch's float32 runs ahead, and section 55's sentence is corrected there. What is left to tell torch in float32
+from the other three rows is **[unknown]**. Not excluded: torch's generator gives other numbers in float64 than in
+float32, so section 55's two torch rows differ in every draw and not only in width, and a t of 2 to 2.5 between two
+rows of twelve is not a strong finding; torch's order of adding in a matrix product; chance.
+
+**Cost [read].** 907 to 913 s a run, six at a time; three updates alone take 13.9 s in binary32 and 12.4 s in
+binary64. Binary32 is about a tenth slower here, since each number is converted where it is read.
+
+**Where it stands.** `--f32` stays as an option and is not what a round uses: cancho-os `train/round.sh` trains in
+binary64 as before, and nothing measured says it should change.
+
