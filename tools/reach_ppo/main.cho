@@ -9,6 +9,8 @@ edition 9;
 //                         [--model "25 numbers"] [--models FILE] [--init PARAMS] [--basket | --half] [--dump]
 //     reach_ppo eval PARAMS [--model "25 numbers"] [--basket | --half]
 //     reach_ppo weights PARAMS OUT          the policy of PARAMS as the board reads it, the file `train` calls weights.txt
+//     reach_ppo targets SEED N OUT [--model "25 numbers"]    the targets of N environments seeded SEED and on, a line each
+//     reach_ppo family SEED EXTRA FIT...    the fits (files of 25 numbers) and EXTRA more a step from them, for --models
 //
 // OUT is a directory that exists. It gets `train.tsv` (a line an update), `policy.f64` (every parameter, binary64,
 // in the order lib/rl/ppo.cho says), `weights.txt` (the policy as the board reads it: `policy 8 64 64 5 tanh`, or
@@ -25,6 +27,8 @@ edition 9;
 // and an action as it reads one, so a policy meets here what it meets behind that pipe.
 // Status 0; 2 with a line on standard error for a command that is not one.
 
+import calibration;
+import kinematics;
 import reach;
 import rl.draw;
 import rl.ppo;
@@ -711,8 +715,227 @@ fn load[&h, &f, &p, &pa](heap: &!h Heap, fs: &f Fs(""), path: &p [byte], par: &!
     return n_in;
 }
 
+// A whole number written, a minus before a negative one.
+fn signed[&h](heap: &!h Heap, b: buffer.Buffer, n: int) -> [heap] buffer.Buffer {
+    if n < 0 {
+        return buffer.push_nat(heap, buffer.push(heap, b, byte_of(45)), 0 - n);
+    }
+    return buffer.push_nat(heap, b, n);
+}
+
+// The rest pose in the left arm's ticks (cancho-robot src/reach.cho, rest_tick), where a target is counted from.
+fn rest_tick(j: int) -> [] int {
+    if j == 0 {
+        return 1966;
+    }
+    if j == 1 {
+        return 443;
+    }
+    if j == 2 {
+        return 3034;
+    }
+    if j == 3 {
+        return 973;
+    }
+    return 2142;
+}
+
+// The targets of `n` environments of stage 0 seeded `seed`, `seed` + 1 and on, a line each: its index, 0, the target
+// in micrometres in the arm's frame, 0 (the two noughts are where a plan has the cycle its requests end and the
+// distance the simulator ended at). A target is the gripper at rest, cut to a micrometre, and what `reach_env` first
+// prints of the target less the gripper, rounded: the numbers scripts/c1_reach_plan.py --targets-only writes.
+fn targets[&h, &m](heap: &!h Heap, seed: int, n: int, model: &m [int]) -> [heap] buffer.Buffer {
+    var b = buffer.empty(heap, 64 * n + 64);
+    region a {
+        let whole = alloc_slice[a](reach.ints(), 0);
+        let real = alloc_slice[a](reach.floats(), 0.0);
+        let spans = alloc_slice[a](10, 0);
+        let seen = alloc_slice[a](reach.observed(), 0.0);
+        let degrees = alloc_slice[a](5, 0.0);
+        let pose = alloc_slice[a](16, 0.0);
+        sim.left_spans(spans);
+        var j = 0;
+        while j < 5 {
+            degrees[j] = calibration.degrees(rest_tick(j), spans[j * 2], spans[j * 2 + 1]);
+            j = j + 1;
+        }
+        kinematics.forward(degrees, pose);
+        var e = 0;
+        while e < n {
+            reach.reset_in(whole, real, 0, seed + e, model, reach.stage_zero());
+            reach.observe(whole, real, 0, spans, seen);
+            b = signed(heap, b, e);
+            b = buffer.append(heap, b, "\t0\t");
+            var k = 0;
+            while k < 3 {
+                b = signed(heap, b, truncate(pose[3 + 4 * k] * 1000000.0) + rounded(seen[5 + k] * 1000000.0));
+                b = buffer.push(heap, b, byte_of(9));
+                k = k + 1;
+            }
+            b = buffer.append(heap, b, "0\n");
+            e = e + 1;
+        }
+    }
+    return b;
+}
+
+fn at_least(v: int, low: int) -> [] int {
+    if v < low {
+        return low;
+    }
+    return v;
+}
+
+// A family of joint models for `train --models` (docs/design.md section 51): the `fits` given (25 numbers each, one
+// that repeats an earlier one left out), each as it is, and `extra` more, each a fit drawn with every joint's five
+// numbers moved by a step or none: delay 1 cycle (kept 1 to 5), gain 1 quarter (1 at least), most ticks 4 (4 at
+// least), dead band 3 (0 at least), offset 3. One model a line. What scripts/c1_family.py did, the numbers drawn by
+// lib/rl/draw.cho seeded `seed`.
+fn family[&h, &f](heap: &!h Heap, seed: int, extra: int, fits: &f [int], given: int) -> [heap] buffer.Buffer {
+    var b = buffer.empty(heap, 4096);
+    region a {
+        let kept = alloc_slice[a](given * 25, 0);
+        let one = alloc_slice[a](25, 0);
+        let rng = alloc_slice[a](6, 0);
+        var many = 0;
+        var g = 0;
+        while g < given {
+            var twice = false;
+            var o = 0;
+            while o < many {
+                var equal = true;
+                var q = 0;
+                while q < 25 {
+                    if kept[o * 25 + q] != fits[g * 25 + q] {
+                        equal = false;
+                    }
+                    q = q + 1;
+                }
+                if equal {
+                    twice = true;
+                }
+                o = o + 1;
+            }
+            if !twice {
+                var q = 0;
+                while q < 25 {
+                    kept[many * 25 + q] = fits[g * 25 + q];
+                    q = q + 1;
+                }
+                many = many + 1;
+            }
+            g = g + 1;
+        }
+        draw.seed(rng, seed);
+        var line = 0;
+        while line < many + extra {
+            var q = 0;
+            if line < many {
+                while q < 25 {
+                    one[q] = kept[line * 25 + q];
+                    q = q + 1;
+                }
+            } else {
+                let from = draw.below(rng, many);
+                while q < 25 {
+                    one[q] = kept[from * 25 + q];
+                    q = q + 1;
+                }
+                var j = 0;
+                while j < 5 {
+                    let d = at_least(one[j * 5] + draw.below(rng, 3) - 1, 1);
+                    one[j * 5] = d;
+                    if d > 5 {
+                        one[j * 5] = 5;
+                    }
+                    one[j * 5 + 1] = at_least(one[j * 5 + 1] + draw.below(rng, 3) - 1, 1);
+                    one[j * 5 + 2] = at_least(one[j * 5 + 2] + 4 * (draw.below(rng, 3) - 1), 4);
+                    one[j * 5 + 3] = at_least(one[j * 5 + 3] + 3 * (draw.below(rng, 3) - 1), 0);
+                    one[j * 5 + 4] = one[j * 5 + 4] + 3 * (draw.below(rng, 3) - 1);
+                    j = j + 1;
+                }
+            }
+            q = 0;
+            while q < 25 {
+                if q > 0 {
+                    b = buffer.push(heap, b, byte_of(32));
+                }
+                b = signed(heap, b, one[q]);
+                q = q + 1;
+            }
+            b = buffer.push(heap, b, byte_of(10));
+            line = line + 1;
+        }
+    }
+    return b;
+}
+
 fn run[&h, &i, &g, &f, &k](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""), clock: &k Clock) -> [heap, io_write, err_write, args, fs_read(""), fs_write(""), file_read, clock] int {
     let training = arg_count(args) >= 3 && same(arg(args, 1), "train");
+    if arg_count(args) >= 5 && same(arg(args, 1), "targets") {
+        let seed = whole_of(arg(args, 2));
+        let n = whole_of(arg(args, 3));
+        if seed < 0 || seed > 2000000000 || n < 1 || n > 100000 {
+            return refuse(io, "targets SEED N OUT: a seed 0 to 2,000,000,000 and 1 to 100,000 targets");
+        }
+        var done = 0;
+        region a {
+            let model = alloc_slice[a](25, 0);
+            sim.left_model(model);
+            if arg_count(args) == 7 && same(arg(args, 5), "--model") {
+                if numbers(arg(args, 6), model) != 25 || !sim.model_ok(model) {
+                    done = refuse(io, "--model is 25 whole numbers that are a model (sim.model_ok)");
+                }
+            } else if arg_count(args) != 5 {
+                done = refuse(io, "targets SEED N OUT [--model \"25 numbers\"]");
+            }
+            if done == 0 {
+                let t = targets(heap, seed, n, model);
+                borrow t as &l in {
+                    if fs_write(fs, arg(args, 4), buffer.bytes(l)) < 0 {
+                        done = refuse(io, "OUT cannot be written");
+                    }
+                }
+                buffer.drop(heap, t);
+            }
+        }
+        return done;
+    }
+    if arg_count(args) >= 5 && same(arg(args, 1), "family") {
+        let seed = whole_of(arg(args, 2));
+        let extra = whole_of(arg(args, 3));
+        let given = arg_count(args) - 4;
+        if seed < 0 || seed > 2000000000 || extra < 0 || given + extra > most_parts() {
+            return refuse(io, "family SEED EXTRA FIT...: a seed 0 to 2,000,000,000, and 64 models at most in all");
+        }
+        var done = 0;
+        region a {
+            let fits = alloc_slice[a](given * 25, 0);
+            var g = 0;
+            while g < given && done == 0 {
+                let (raw, failed) = text.read_file(heap, fs, arg(args, 4 + g));
+                var got = 0 - 1;
+                borrow raw as &r in {
+                    if failed == 0 {
+                        got = numbers(buffer.bytes(r), fits[g * 25..g * 25 + 25]);
+                    }
+                }
+                buffer.drop(heap, raw);
+                if got != 25 || !sim.model_ok(fits[g * 25..g * 25 + 25]) {
+                    done = refuse(io, "a FIT is a file of 25 whole numbers that are a model (sim.model_ok)");
+                }
+                g = g + 1;
+            }
+            if done == 0 {
+                let fam = family(heap, seed, extra, fits, given);
+                borrow fam as &l in {
+                    io.write_all(io, buffer.bytes(l));
+                }
+                buffer.drop(heap, fam);
+            }
+        }
+        return done;
+    }
     if arg_count(args) == 4 && same(arg(args, 1), "weights") {
         var held = box_slice(heap, ppo.count(13), 0.0);
         var done = 0;
@@ -734,7 +957,7 @@ fn run[&h, &i, &g, &f, &k](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(
         return done;
     }
     if !(training || arg_count(args) >= 3 && same(arg(args, 1), "eval")) {
-        return refuse(io, "the commands are `reach_ppo train OUT --seed S [options]`, `reach_ppo eval PARAMS [options]` and `reach_ppo weights PARAMS OUT`");
+        return refuse(io, "the commands are `reach_ppo train OUT --seed S [options]`, `reach_ppo eval PARAMS [options]`, `reach_ppo weights PARAMS OUT`, `reach_ppo targets SEED N OUT [--model M]` and `reach_ppo family SEED EXTRA FIT...`");
     }
     var status = 0;
     var par = box_slice(heap, ppo.count(13), 0.0);
