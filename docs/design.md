@@ -1037,3 +1037,36 @@ from the fields of one struct are. `par.cho` starts its threads from the pool's 
 **Not done [read].** `--f32` has no threads. The experience (the simulator and the policy on 256 environments) is
 one thread's. cancho-os `train/round.sh` does not pass `--threads` yet.
 
+## 60. A basket episode's request, with `--held` (2026-12-16)
+
+**What was wrong [read].** `reach_ppo` with `--held` and `--basket` or `--half` kept the request it shows the policy
+as if every episode were stage 0's: begun at the rest pose, kept in stage 0's box. cancho-robot's task begins a
+basket episode at `reach.ready` and keeps its request in the basket's wider box (`least_in`, `most_in`). So the five
+held inputs were wrong for every basket episode: about 45 degrees out in two joints and 190 in the wrist at the
+first cycle. Round 6's policy, which cancho-os ran on the arm over the basket at 1.9 mm, scored 46 mm with none of
+600 within 1 cm. With 8 inputs nothing was wrong, and nothing was wrong for stage 0's targets: sections 54 to 59 and
+cancho-os's rounds 5 and 9 used only those.
+
+**Why [read].** The trainer was written from `scripts/c1_reach_ppo.py` on main, and so was `scripts/c2_loop.py`. The
+Python that tracks a basket episode's request is in pull request 33 (branch `round6-basket`, 2026-12-11), which
+trained round 6 and was never merged. The second implementation had the same hole as the first because both were
+written from the same file: section 54's check of the basket was with 8 inputs only.
+
+**What was done [read: `tools/reach_ppo/main.cho`, `start_of`, `cycle`].** The request begins where the episode's
+zone begins (`reach.zone_of`), and is kept in that zone's box. `scripts/c2_loop.py` does the same from the seeds, as
+pull request 33's Python does, and has three more checks: a policy of 13 inputs scored with `--basket` and with
+`--half`, byte for byte, and one update of 260 cycles of 6 environments with `--half` gone over, episodes of both
+kinds among them. The three fail on the trainer of before. Five faults planted in the change each fail one or more.
+
+**Held to what round 6 measured [read].** Round 6's policy, converted, with round 6's model:
+
+| targets | this trainer before | now | torch, 2026-12-11 (cancho-os `rounds/6/eval1.log`) |
+|---|---|---|---|
+| the basket, three seeds of 200 | 46.5, 46.4, 46.4 mm; 0 of 600 within 1 cm | 1.039, 0.986, 0.951 mm; 600 of 600 | 1.037, 0.982, 0.952 mm; 600 of 600 |
+
+The returns are the same whole numbers (-392, -396, -393); the last micrometres differ as float32 does from
+binary64. That log is the one thing here neither implementation of this repository wrote.
+
+**Not done [read].** No training with `--basket` or `--half` has been run to its end with this trainer. Pull request
+33 is still open: the Python trainer on main cannot train round 6.
+

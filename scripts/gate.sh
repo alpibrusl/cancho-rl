@@ -98,7 +98,7 @@ if [ -n "${ROBOT:-}" ] && python3 -c 'import numpy' 2>/dev/null; then
     "$C" build --std "$ROBOT/tools/reach_env.cho" "$ROBOT/src/reach.cho" "$ROBOT/src/sim.cho" "$ROBOT/src/ik.cho" "$ROBOT/src/kinematics.cho" \
         "$ROBOT/src/so101.cho" "$ROBOT/src/calibration.cho" "$ROBOT/src/safety.cho" -o build/reach_env || { echo "FAIL reach_env does not build"; fail=1; }
     python3 scripts/c2_loop.py build/ppo build/reach_ppo build/reach_env > work/c2_loop.txt 2>&1 || { echo "FAIL c2_loop"; grep FAIL work/c2_loop.txt; fail=1; }
-    want=24; python3 -c 'import torch' 2>/dev/null && want=25
+    want=27; python3 -c 'import torch' 2>/dev/null && want=28
     [ "$(grep -c '^ok' work/c2_loop.txt)" = "$want" ] || { echo "FAIL c2_loop: not $want checks"; fail=1; }
     # `reach_ppo targets` and `family` (section 56) against scripts/c1_reach_plan.py, which needs cancho-robot's sim_driver
     "$C" build --std "$ROBOT/tests/sim_driver.cho" "$ROBOT/src/sim.cho" "$ROBOT/src/ik.cho" "$ROBOT/src/kinematics.cho" \

@@ -229,18 +229,29 @@ fn see[&w, &f, &p, &q, &o](whole: &w [int], real: &f [float], e: int, spans: &p 
     return 0;
 }
 
+// Where the request of environment `e` is when its episode begins: the rest pose, or `reach.ready` when its target
+// is over the basket (cancho-robot src/reach.cho: such an episode begins there, the gripper already pointing down).
+fn start_of[&w](whole: &w [int], e: int, j: int) -> [] float {
+    if reach.zone_of(whole, e) == reach.basket() {
+        return reach.ready(j);
+    }
+    return rest(j);
+}
+
 // One cycle of environment `e` with the five numbers at action[at ..]. said[0] gets the reward, said[1] 1 when the
 // episode ended, said[2] 1 when the safety core refused, said[3] the distance left in metres. The request held is
-// kept as `reach.step` keeps it: a refused one forgotten. `begin` puts it at the rest pose when an episode begins.
+// kept as `reach.step` keeps it: inside the box of the episode's zone, a refused one forgotten. `begin` puts it
+// where the episode begins.
 fn cycle[&w, &f, &c, &p, &m, &q, &s](whole: &!w [int], real: &!f [float], e: int, action: &c [float], at: int, spans: &p [int], model: &m [int], req: &!q [float], said: &!s [float]) -> [] int {
     region a {
         let sent = alloc_slice[a](5, 0.0);
         let want = alloc_slice[a](5, 0.0);
         let rule = alloc_slice[a](1, 0);
+        let zone = reach.zone_of(whole, e);
         var j = 0;
         while j < 5 {
             sent[j] = bounded(float_of(rounded(action[at + j] * 1000.0)), 0.0 - 1000.0, 1000.0) / 1000.0;
-            want[j] = bounded(req[e * 5 + j] + sent[j] * 4.0, reach.least(j), reach.most(j));
+            want[j] = bounded(req[e * 5 + j] + sent[j] * 4.0, reach.least_in(j, zone), reach.most_in(j, zone));
             j = j + 1;
         }
         let reward = reach.step(whole, real, e, sent, 0, spans, model, rule);
@@ -273,7 +284,7 @@ fn begin[&w, &f, &q, &c, &m, &n](whole: &!w [int], real: &!f [float], req: &!q [
     reach.reset_in(whole, real, e, seed, models[25 + 25 * p..50 + 25 * p], zone_for(cfg[c_zone()], seed));
     var j = 0;
     while j < 5 {
-        req[e * 5 + j] = rest(j);
+        req[e * 5 + j] = start_of(whole, e, j);
         j = j + 1;
     }
     return 0;
@@ -627,7 +638,7 @@ fn score[&h, &pa, &m](heap: &!h Heap, b: buffer.Buffer, par: &pa [float], n_in: 
                 reach.reset_in(contents(bw), contents(bf), e, seed + e, model, zone_for(mode, seed + e));
                 var j = 0;
                 while j < 5 {
-                    contents(bq)[e * 5 + j] = rest(j);
+                    contents(bq)[e * 5 + j] = start_of(contents(bw), e, j);
                     j = j + 1;
                 }
                 var going = true;
