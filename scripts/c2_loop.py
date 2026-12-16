@@ -147,6 +147,9 @@ say(got.shape == (count(13),) and np.array_equal(got, grown(P8, 8, 13)) and np.a
 
 # ---- the environment behind its pipe, and the request held, a second time
 REST = np.array([4.0, -101.0, 96.0, -95.0, 8.0]); LEAST = np.array([-3.0, -102, 75, -95, -20]); MOST = np.array([18.0, -80, 97, -74, 40])
+# an episode with its target over the basket (cancho-robot src/reach.cho: ready, least_in, most_in) begins at the ready
+# pose and keeps its request in a wider box; with `--half` those are the episodes of an odd seed
+READY = np.array([19.0, -59.0, 29.0, 97.0, 8.0]); LEAST_B = np.array([-3.0, -102, 0, -95, -20]); MOST_B = np.array([30.0, -54, 97, 100, 40])
 
 
 def away(x):
@@ -159,7 +162,13 @@ class Env:
         self.n = envs
         self.p = subprocess.Popen([ENV] + list(zone) + [str(envs), str(seed)] + model.split(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         assert self.p.stdout.readline().split()[:2] == ["envs", str(envs)]
-        self.obs = self.rows(8); self.req = np.tile(REST, (envs, 1))
+        # each environment's seed, as reach_env gives them: seed + i first, then the next not yet used as one ends
+        self.zone = tuple(zone); self.seeds = seed + np.arange(envs); self.following = seed + envs
+        self.obs = self.rows(8); self.req = np.where(self.basket()[:, None], READY, REST)
+
+    def basket(self):
+        """Whether each environment's episode now has its target over the basket."""
+        return self.seeds % 2 == 1 if self.zone == ("--half",) else np.full(self.n, self.zone == ("--basket",))
 
     def rows(self, k):
         r = np.array([self.p.stdout.readline().split() for _ in range(self.n)], dtype=np.int64); assert r.shape == (self.n, k); return r
@@ -173,8 +182,12 @@ class Env:
         sent = np.clip(away(actions * 1000.0), -1000, 1000)
         self.p.stdin.write(" ".join(str(int(v)) for v in sent.reshape(-1)) + "\n"); self.p.stdin.flush()
         r = self.rows(12); self.obs = r[:, 4:]
-        want = np.clip(self.req + sent / 1000.0 * 4.0, LEAST, MOST)
-        self.req = np.where((r[:, 2] == 0)[:, None], want, self.req); self.req[r[:, 1] == 1] = REST
+        b = self.basket()[:, None]
+        want = np.clip(self.req + sent / 1000.0 * 4.0, np.where(b, LEAST_B, LEAST), np.where(b, MOST_B, MOST))
+        self.req = np.where((r[:, 2] == 0)[:, None], want, self.req)
+        for i in np.flatnonzero(r[:, 1] == 1):
+            self.seeds[i] = self.following; self.following += 1
+        over = r[:, 1] == 1; self.req[over] = np.where(self.basket()[over][:, None], READY, REST)
         return r[:, 0] / 1e6, r[:, 1] == 1, r[:, 2] != 0, r[:, 3] / 1e6
 
     def close(self):
@@ -304,6 +317,28 @@ else:
         "the parameters after %d epochs (%d steps of Adam, minibatches of %d in the generator's order, the last one short) are torch's in float64 to 1e-9 of how far they moved (%.2g)" % (EPOCHS, steps, MB, moved))
 want = evaluations(Pn, 13, OTHER)
 say(open(os.path.join(d1, "eval.txt")).read() == want, "the policy of 13 inputs is scored on `--model`'s model as this file scores it, byte for byte")
+for zone in ("--basket", "--half"):
+    lines = evaluations(Pn, 13, OTHER, (zone,))
+    got = run(TRAIN, "eval", os.path.join(d1, "policy.f64"), "--model", OTHER, zone).stdout
+    say(got == lines and lines != want, "and with `%s`, where a basket episode's request begins at the ready pose and stays in the basket's box" % zone)
+# one update with `--half --held`, gone over: the request held of each episode, as its zone has it
+dh = os.path.join(d, "dh"); os.mkdir(dh)
+EH, TH = 6, 260
+done = run(TRAIN, "train", dh, "--seed", 5, "--updates", 1, "--envs", EH, "--horizon", TH, "--epochs", 1, "--minibatch", 500, "--held", "--half", "--model", OTHER,
+           "--init", os.path.join(d1, "policy.f64"), "--dump")
+if done.returncode != 0:
+    say(False, "the training with --half to go over failed: " + done.stderr[:300]); sys.exit(1)
+rows = f64(os.path.join(dh, "rows.f64")).reshape(TH * EH, 13 + 8); traj = f64(os.path.join(dh, "traj.f64"))
+rew = traj[:TH * EH].reshape(TH, EH); over = traj[TH * EH:2 * TH * EH].reshape(TH, EH)
+e = Env(EH, 1000000 + 100000 * 5, OTHER, ("--half",)); bad = 0.0; wrong = 0; ends = 0; both = set()
+for t in range(TH):
+    r = rows[t * EH:(t + 1) * EH]; both |= set(e.basket().tolist())
+    bad = max(bad, np.max(np.abs(e.observed(13) - r[:, :13])))
+    rr, oo, ru, left = e.step(r[:, 13:18])
+    bad = max(bad, np.max(np.abs(rr - rew[t]))); wrong += int((oo != (over[t] == 1)).sum()); ends += int(oo.sum())
+e.close()
+say(bad < 1e-12 and wrong == 0 and ends >= EH and both == {True, False},
+    "%d cycles of %d environments with `--half`, %d episodes ended and begun again, some over the basket and some not: every observation (the request held in it), reward and end is reach_env's" % (TH, EH, ends))
 done = run(TRAIN, "weights", os.path.join(d1, "policy.f64"), os.path.join(d, "w13.txt"))
 w13 = open(os.path.join(d, "w13.txt")).read() if done.returncode == 0 else ""
 say(w13 == open(os.path.join(d1, "weights.txt")).read() and w13.startswith("policy 13 64 64 5 tanh\n") and w13.count("\n") == 1 + net(13, 5), "and the policy of 13 inputs' %d weights" % net(13, 5))
