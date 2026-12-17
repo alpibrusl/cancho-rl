@@ -941,7 +941,9 @@ behind torch in float32 (t 2.0), as binary64 was 0.54 behind (t 2.35). So the wi
 puts torch's float32 runs ahead, and section 55's sentence is corrected there. What is left to tell torch in float32
 from the other three rows is **[unknown]**. Not excluded: torch's generator gives other numbers in float64 than in
 float32, so section 55's two torch rows differ in every draw and not only in width, and a t of 2 to 2.5 between two
-rows of twelve is not a strong finding; torch's order of adding in a matrix product; chance.
+rows of twelve is not a strong finding; torch's order of adding in a matrix product; chance. (2026-12-17: on the
+basket, section 61, torch in float64 ends closer than torch in float32, the other way round. Chance is the
+likeliest of these.)
 
 **Cost [read].** 907 to 913 s a run, six at a time; three updates alone take 13.9 s in binary32 and 12.4 s in
 binary64. Binary32 is about a tenth slower here, since each number is converted where it is read.
@@ -1067,6 +1069,44 @@ kinds among them. The three fail on the trainer of before. Five faults planted i
 The returns are the same whole numbers (-392, -396, -393); the last micrometres differ as float32 does from
 binary64. That log is the one thing here neither implementation of this repository wrote.
 
-**Not done [read].** No training with `--basket` or `--half` has been run to its end with this trainer. Pull request
-33 is still open: the Python trainer on main cannot train round 6.
+**Not done [read].** Pull request 33 is still open: the Python trainer on main cannot train round 6. (Corrected
+2026-12-17: this said that no training with `--basket` or `--half` had been run to its end with this trainer.
+Section 61 runs twelve.)
+
+## 61. Twelve seeds over the basket: this trainer and torch end in the same place (2026-12-17)
+
+**What was run [read].** Round 6's training (cancho-os docs/rounds.md): from the policy trained before it, `--held`,
+half the targets over the basket (`--half`), 400 updates, round 6's family of eight models and round 6's model;
+seeds 1 to 12, with this trainer (binary64, `--threads 4`), with torch in float32 and with torch in float64. torch's
+trainer is pull request 33's `scripts/c1_reach_ppo.py --zone half`, two threads a run; its float64 copy differs in
+the type alone, as section 55's did. Every policy was converted (`scripts/c2_convert.py`) and scored by `reach_ppo
+eval` on round 6's model: three seeds of 200 targets, so 600 a policy, for each kind of target.
+
+**Result [read].** The mean distance left at an episode's end, in mm, over twelve policies; the spread is between
+policies.
+
+| trainer | the basket | half and half | stage 0's |
+|---|---|---|---|
+| this one, binary64 | 1.17 (sd 0.23) | 1.78 (sd 0.32) | 2.38 (sd 0.54) |
+| torch, float32 | 1.26 (sd 0.20) | 1.79 (sd 0.20) | 2.33 (sd 0.34) |
+| torch, float64 | 1.10 (sd 0.21) | 1.64 (sd 0.16) | 2.18 (sd 0.23) |
+
+Over the basket all 36 policies end every one of their 600 targets within 1 cm. The policy all begin from ends
+1.90, 2.44 and 2.91 mm. Paired by seed over the basket: this trainer less torch in float32, -0.09 mm (t -1.0); less
+torch in float64, +0.07 mm (t +0.9); torch in float64 less torch in float32, -0.15 mm (t -2.5).
+
+**What it says [derived].** Over the basket this trainer and torch are not told apart: it lies between torch's two,
+and a seed moves a policy by 0.2 mm, more than either difference. The two seeds first trained (1.32 and 1.52 mm,
+against torch's 1.00 and 1.20) were among this trainer's worst of the twelve; two seeds say nothing here. And torch
+in float32 is not ahead of torch in float64 as in section 55: it is behind by about as much. Section 55's 9% is then
+no property of float32: twice a t near 2.5, once each way, is what chance gives often enough.
+
+**Cost [read].** This trainer's twelve, three at a time: 2,000 s, 500 s for three. torch's own count for one run of
+six at a time: 278 s in float32, 317 s in float64.
+
+**Not shown [read].** Nothing of this was on the arm: it is the simulator on one fitted model. The spread of this
+trainer's policies on stage 0's targets is wider: sd 0.54 against torch's 0.34 (a ratio of variances of 2.5, not
+rare with twelve and twelve) and 0.23 (5.7, which chance gives less than once in a hundred). Over the basket the
+three spreads are the same. Whether this trainer's policies differ more from seed to seed on stage 0's targets is
+**[unknown]**; it is one of nine such comparisons here, and was not looked for beforehand.
 
