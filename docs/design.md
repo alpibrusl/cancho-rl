@@ -1109,4 +1109,54 @@ trainer's policies on stage 0's targets is wider: sd 0.54 against torch's 0.34 (
 rare with twelve and twelve) and 0.23 (5.7, which chance gives less than once in a hundred). Over the basket the
 three spreads are the same. Whether this trainer's policies differ more from seed to seed on stage 0's targets is
 **[unknown]**; it is one of nine such comparisons here, and was not looked for beforehand.
+**Corrected 2026-12-17:** asked beforehand of twelve new seeds, it is not wider (section 62), and one policy of
+these twelve has been on the arm since (section 62, the end).
 
+## 62. Twelve more seeds: the wider spread was chance, and one policy on the arm (2026-12-17)
+
+**The question, fixed before the runs [read].** Section 61 left one thing open: on stage 0's targets this trainer's
+twelve policies differed more from each other than torch's in float64 (sd 0.54 against 0.23, a ratio of variances of
+5.7). It was found by looking, among nine comparisons. So the question was written down first, and then asked of
+seeds nobody had seen: is the ratio of variances, this trainer over torch in float64, on stage 0's targets, above
+2.8 (what chance gives one time in twenty with twelve and twelve, one-sided) for seeds 13 to 24?
+
+**What was run [read].** Section 61's training and scoring, unchanged, for seeds 13 to 24: 36 more policies.
+
+**Result [read].** The mean distance left, in mm, over the twelve new policies; the spread is between policies.
+
+| trainer | the basket | half and half | stage 0's |
+|---|---|---|---|
+| this one, binary64 | 1.23 (sd 0.23) | 1.73 (sd 0.22) | 2.22 (sd 0.23) |
+| torch, float32 | 1.24 (sd 0.14) | 1.81 (sd 0.28) | 2.39 (sd 0.52) |
+| torch, float64 | 1.15 (sd 0.15) | 1.73 (sd 0.10) | 2.32 (sd 0.21) |
+
+The ratio asked about is 1.25: not above 2.8. Over the basket all 36 again end every one of 600 targets within 1 cm.
+Over all 24 seeds:
+
+| trainer | the basket | half and half | stage 0's |
+|---|---|---|---|
+| this one, binary64 | 1.20 (sd 0.23) | 1.75 (sd 0.27) | 2.30 (sd 0.41) |
+| torch, float32 | 1.25 (sd 0.17) | 1.80 (sd 0.24) | 2.36 (sd 0.43) |
+| torch, float64 | 1.13 (sd 0.18) | 1.69 (sd 0.14) | 2.25 (sd 0.22) |
+
+Paired by seed over the basket, 24 seeds: this trainer less torch in float32, -0.05 mm (t -0.8); less torch in
+float64, +0.08 mm (t +1.6).
+
+**What it says [derived].** The wider spread on stage 0's targets was chance: asked of new seeds it is not there,
+and this time torch in float32 has the one far policy (seed 24, 3.90 mm) and the sd of 0.52. Section 61's reading
+stands with twice the seeds: over the basket the three are not told apart, each within 0.1 mm of the others, where a
+seed moves a policy by 0.2 mm.
+
+**Not shown [read].** The 24-seed spreads on stage 0's targets include the twelve that raised the question, so their
+ratio (3.5 against torch in float64) answers nothing. One thing was seen in both sets and not asked beforehand: on
+the half-and-half targets torch in float64 is the tightest of the three (ratios of 4.0 and 4.9 with this trainer,
+which is as wide as torch in float32 there). Whether float64 torch's policies differ less from seed to seed on those
+targets is **[unknown]**; no round uses torch in float64.
+
+**One of these policies on the arm [read].** The same day, the owner at the power: this trainer's seed 7 (0.93 mm
+over the basket in the simulator, the closest of the first twelve) and round 6's torch policy ran the same 48
+basket targets on the real arm, eight runs of six each, none of 15,552 cycles refused. This trainer's policy ended
+1.20 mm from the targets (the worst 2.2), torch's 1.69 mm (the worst 3.4), all 96 within 1 cm; paired by target,
+-0.49 mm (t -4.1). cancho-os docs/rounds.md has the run. It compares two policies, one chosen from twelve by the
+simulator and one from two: it shows that a policy this trainer made reaches on the arm as torch's does, not that
+the trainer is better.
