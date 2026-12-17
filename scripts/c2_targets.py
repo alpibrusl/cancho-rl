@@ -23,16 +23,25 @@ def check(what, ok):
 SRC = "2 4 20 4 0 2 4 20 4 0 2 4 20 4 0 2 4 20 4 0 2 4 20 4 0"
 FIT = "3 3 44 6 -3 2 5 32 3 3 1 4 24 0 0 5 1 4 9 -6 2 4 20 4 0"
 with tempfile.TemporaryDirectory() as d:
-    for model in ("", FIT):
+    for model, zone in (("", []), (FIT, []), ("", ["--basket"]), (FIT, ["--basket"])):
         same = True
         for seed in (0, 1, 50000, 50700, 123456789):
-            more = ["--model", model] if model else []
+            more = (["--model", model] if model else []) + zone
             subprocess.run([sys.executable, os.path.join(here, "c1_reach_plan.py"), "scripted", env, driver, str(seed), "6",
                             "4", "-101", "96", "-95", "8", d, "P", "--targets-only"] + more, check=True, capture_output=True)
             r = subprocess.run([ppo, "targets", str(seed), "6", os.path.join(d, "C.targets")] + more)
             a = open(os.path.join(d, "P.targets"), "rb").read(); b = open(os.path.join(d, "C.targets"), "rb").read()
             same = same and r.returncode == 0 and a == b and a.count(b"\n") == 6
-        check("targets: the file c1_reach_plan.py writes, five seeds, %s" % ("a fitted model" if model else "the source's model"), same)
+        check("targets: the file c1_reach_plan.py writes, five seeds, %s%s" % ("a fitted model" if model else "the source's model", ", over the basket" if zone else ""), same)
+    # round 6's first targets (cancho-os docs/rounds.md), as its Python wrote them on 2026-12-11 and the arm reached them
+    R6 = "4 4 16 6 -3 3 3 12 3 0 3 4 16 10 12 3 3 16 6 3 3 4 16 10 0"
+    r = subprocess.run([ppo, "targets", "60000", "2", os.path.join(d, "C.targets"), "--model", R6, "--basket"])
+    check("targets: round 6's own, seed 60000", r.returncode == 0 and open(os.path.join(d, "C.targets")).read() == "0\t0\t156617\t-57998\t129243\t0\n1\t0\t145412\t-48377\t105910\t0\n")
+    a = open(os.path.join(d, "C.targets")).read()
+    subprocess.run([ppo, "targets", "60000", "2", os.path.join(d, "C.targets"), "--model", R6])
+    check("targets: and they are not stage 0's for that seed", open(os.path.join(d, "C.targets")).read() != a)
+    r = subprocess.run([ppo, "targets", "1", "6", os.path.join(d, "C.targets"), "--basket", "--model", FIT], capture_output=True)
+    check("targets: --basket before --model is refused", r.returncode == 2)
     r = subprocess.run([ppo, "targets", "1", "0", os.path.join(d, "C.targets")], capture_output=True)
     check("targets: no targets is refused", r.returncode == 2)
     r = subprocess.run([ppo, "targets", "1", "6", os.path.join(d, "C.targets"), "--model", "1 2 3"], capture_output=True)

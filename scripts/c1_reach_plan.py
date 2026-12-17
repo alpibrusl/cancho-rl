@@ -21,6 +21,7 @@ ap.add_argument("seed", type=int); ap.add_argument("n", type=int)
 ap.add_argument("start", type=int, nargs=5); ap.add_argument("out"); ap.add_argument("name")
 ap.add_argument("--model", default="")
 ap.add_argument("--targets-only", action="store_true", help="write OUT/NAME.targets (marks and finals 0) and stop: no plan")
+ap.add_argument("--basket", action="store_true", help="with --targets-only: the targets over the basket (`reach_env --basket`), counted from reach.ready")
 a = ap.parse_args()
 
 LEAST = [-3, -102, 75, -95, -20]; MOST = [18, -80, 97, -74, 40]      # cancho-robot src/reach.cho least/most
@@ -42,9 +43,16 @@ if a.policy != "scripted" and not a.targets_only:
         return nn.Sequential(nn.Linear(8, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, o))
     pi = mlp(5); pi.load_state_dict(torch.load(a.policy)["pi"])
 
-rest_at = np.array([int(x) for x in driver(["where " + " ".join(map(str, REST_TICKS))])[0].split()]) / 1e6
+if a.basket and not a.targets_only:
+    sys.exit("--basket is for --targets-only: a plan over the basket was round 6's (pull request 33, closed)")
+HOME_TICKS = REST_TICKS
+if a.basket:
+    # a basket episode begins at reach.ready, at the tick calibration.ticks_of_degrees gives (cancho-robot reach.reset_in)
+    SPANS = [771, 3065, 428, 2752, 836, 3053, 896, 3206, 448, 3648]   # sim.left_spans
+    HOME_TICKS = [int((d * 4095.0 / 360.0) + (SPANS[2 * j] + SPANS[2 * j + 1]) / 2.0) for j, d in enumerate([19.0, -59.0, 29.0, 97.0, 8.0])]
+rest_at = np.array([int(x) for x in driver(["where " + " ".join(map(str, HOME_TICKS))])[0].split()]) / 1e6
 n = a.n
-p = subprocess.Popen([a.env, str(n), str(a.seed)] + model, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+p = subprocess.Popen([a.env] + (["--basket"] if a.basket else []) + [str(n), str(a.seed)] + model, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 p.stdout.readline()
 obs = np.array([p.stdout.readline().split() for _ in range(n)], float)
 targets = rest_at + obs[:, 5:] / 1e6

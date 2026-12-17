@@ -9,7 +9,8 @@ edition 9;
 //                         [--model "25 numbers"] [--models FILE] [--init PARAMS] [--basket | --half] [--dump] [--f32] [--threads N]
 //     reach_ppo eval PARAMS [--model "25 numbers"] [--basket | --half]
 //     reach_ppo weights PARAMS OUT          the policy of PARAMS as the board reads it, the file `train` calls weights.txt
-//     reach_ppo targets SEED N OUT [--model "25 numbers"]    the targets of N environments seeded SEED and on, a line each
+//     reach_ppo targets SEED N OUT [--model "25 numbers"] [--basket]    the targets of N environments seeded SEED and
+//                                           on, a line each: stage 0's, or with --basket the basket's
 //     reach_ppo family SEED EXTRA FIT...    the fits (files of 25 numbers) and EXTRA more a step from them, for --models
 //
 // OUT is a directory that exists. It gets `train.tsv` (a line an update), `policy.f64` (every parameter, binary64,
@@ -809,11 +810,12 @@ fn rest_tick(j: int) -> [] int {
     return 2142;
 }
 
-// The targets of `n` environments of stage 0 seeded `seed`, `seed` + 1 and on, a line each: its index, 0, the target
-// in micrometres in the arm's frame, 0 (the two noughts are where a plan has the cycle its requests end and the
-// distance the simulator ended at). A target is the gripper at rest, cut to a micrometre, and what `reach_env` first
-// prints of the target less the gripper, rounded: the numbers scripts/c1_reach_plan.py --targets-only writes.
-fn targets[&h, &m](heap: &!h Heap, seed: int, n: int, model: &m [int]) -> [heap] buffer.Buffer {
+// The targets of `n` environments of `zone` (stage 0's or the basket's) seeded `seed`, `seed` + 1 and on, a line
+// each: its index, 0, the target in micrometres in the arm's frame, 0 (the two noughts are where a plan has the cycle
+// its requests end and the distance the simulator ended at). A target is the gripper where the zone's episode
+// begins (at rest, or at `reach.ready` over the basket), cut to a micrometre, and what `reach_env` first prints of
+// the target less the gripper, rounded: the numbers scripts/c1_reach_plan.py --targets-only writes.
+fn targets[&h, &m](heap: &!h Heap, seed: int, n: int, model: &m [int], zone: int) -> [heap] buffer.Buffer {
     var b = buffer.empty(heap, 64 * n + 64);
     region a {
         let whole = alloc_slice[a](reach.ints(), 0);
@@ -825,13 +827,18 @@ fn targets[&h, &m](heap: &!h Heap, seed: int, n: int, model: &m [int]) -> [heap]
         sim.left_spans(spans);
         var j = 0;
         while j < 5 {
-            degrees[j] = calibration.degrees(rest_tick(j), spans[j * 2], spans[j * 2 + 1]);
+            // the simulator begins a basket episode at the tick nearest `reach.ready`, not at the degrees themselves
+            var tick = rest_tick(j);
+            if zone == reach.basket() {
+                tick = calibration.ticks_of_degrees(reach.ready(j), spans[j * 2], spans[j * 2 + 1]);
+            }
+            degrees[j] = calibration.degrees(tick, spans[j * 2], spans[j * 2 + 1]);
             j = j + 1;
         }
         kinematics.forward(degrees, pose);
         var e = 0;
         while e < n {
-            reach.reset_in(whole, real, 0, seed + e, model, reach.stage_zero());
+            reach.reset_in(whole, real, 0, seed + e, model, zone);
             reach.observe(whole, real, 0, spans, seen);
             b = signed(heap, b, e);
             b = buffer.append(heap, b, "\t0\t");
@@ -951,15 +958,23 @@ fn run[&h, &i, &g, &f, &k](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(
         region a {
             let model = alloc_slice[a](25, 0);
             sim.left_model(model);
-            if arg_count(args) == 7 && same(arg(args, 5), "--model") {
+            var zone = reach.stage_zero();
+            var at = 5;
+            if arg_count(args) >= 7 && same(arg(args, 5), "--model") {
                 if numbers(arg(args, 6), model) != 25 || !sim.model_ok(model) {
                     done = refuse(io, "--model is 25 whole numbers that are a model (sim.model_ok)");
                 }
-            } else if arg_count(args) != 5 {
-                done = refuse(io, "targets SEED N OUT [--model \"25 numbers\"]");
+                at = 7;
+            }
+            if arg_count(args) == at + 1 && same(arg(args, at), "--basket") {
+                zone = reach.basket();
+                at = at + 1;
+            }
+            if done == 0 && arg_count(args) != at {
+                done = refuse(io, "targets SEED N OUT [--model \"25 numbers\"] [--basket]");
             }
             if done == 0 {
-                let t = targets(heap, seed, n, model);
+                let t = targets(heap, seed, n, model, zone);
                 borrow t as &l in {
                     if fs_write(fs, arg(args, 4), buffer.bytes(l)) < 0 {
                         done = refuse(io, "OUT cannot be written");
@@ -1026,7 +1041,7 @@ fn run[&h, &i, &g, &f, &k](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(
         return done;
     }
     if !(training || arg_count(args) >= 3 && same(arg(args, 1), "eval")) {
-        return refuse(io, "the commands are `reach_ppo train OUT --seed S [options]`, `reach_ppo eval PARAMS [options]`, `reach_ppo weights PARAMS OUT`, `reach_ppo targets SEED N OUT [--model M]` and `reach_ppo family SEED EXTRA FIT...`");
+        return refuse(io, "the commands are `reach_ppo train OUT --seed S [options]`, `reach_ppo eval PARAMS [options]`, `reach_ppo weights PARAMS OUT`, `reach_ppo targets SEED N OUT [--model M] [--basket]` and `reach_ppo family SEED EXTRA FIT...`");
     }
     var status = 0;
     var par = box_slice(heap, ppo.count(13), 0.0);
