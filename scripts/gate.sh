@@ -104,7 +104,7 @@ if [ -n "${ROBOT:-}" ] && python3 -c 'import numpy' 2>/dev/null; then
     "$C" build --std "$ROBOT/tests/sim_driver.cho" "$ROBOT/src/sim.cho" "$ROBOT/src/ik.cho" "$ROBOT/src/kinematics.cho" \
         "$ROBOT/src/so101.cho" "$ROBOT/src/calibration.cho" "$ROBOT/src/safety.cho" -o build/sim_driver || { echo "FAIL sim_driver does not build"; fail=1; }
     python3 scripts/c2_targets.py build/reach_ppo build/reach_env build/sim_driver > work/c2_targets.txt 2>&1 || { echo "FAIL c2_targets"; grep FAIL work/c2_targets.txt; fail=1; }
-    [ "$(grep -c '^ok' work/c2_targets.txt)" = 13 ] || { echo "FAIL c2_targets: not 13 checks"; fail=1; }
+    [ "$(grep -c '^ok' work/c2_targets.txt)" = 18 ] || { echo "FAIL c2_targets: not 18 checks"; fail=1; }
     # binary32 (lib/rl/ppo32.cho, `reach_ppo train --f32`, section 57) against torch's float32 and numpy's, when torch is here
     if python3 -c 'import torch' 2>/dev/null; then
         python3 scripts/c2_f32.py build/ppo build/reach_ppo > work/c2_f32.txt 2>&1 || { echo "FAIL c2_f32"; grep FAIL work/c2_f32.txt; fail=1; }

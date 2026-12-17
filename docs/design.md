@@ -1160,3 +1160,21 @@ basket targets on the real arm, eight runs of six each, none of 15,552 cycles re
 -0.49 mm (t -4.1). cancho-os docs/rounds.md has the run. It compares two policies, one chosen from twelve by the
 simulator and one from two: it shows that a policy this trainer made reaches on the arm as torch's does, not that
 the trainer is better.
+
+## 63. A round's targets over the basket (2026-12-17)
+
+**Why [read].** cancho-os's `train/round.sh` gets a round's targets from `reach_ppo targets`, which drew stage 0's
+alone. A round over the basket was therefore run by hand, with the target files round 6's Python wrote
+(cancho-os docs/rounds.md, 2026-12-17).
+
+**What [read].** `reach_ppo targets SEED N OUT [--model M] --basket` draws them in the basket (`reach.basket()`,
+as `reach_env --basket`). A target is counted from where the episode begins: the gripper at the tick nearest
+`reach.ready`, since the simulator begins a basket episode at a tick (`reach.reset_in`), not at the degrees. Counted
+from the degrees themselves every target is 0.28 mm off (0.13, -0.02 and 0.25 mm along the three axes), which the
+first build did and round 6's files showed.
+
+**Held to [read].** `scripts/c1_reach_plan.py --targets-only --basket` (Python, numpy over `reach_env` and
+`sim_driver`): byte for byte over five seeds and two models. Round 6's eight target files of 2026-12-11, which the
+arm reached, are byte for byte what this writes for seeds 60000 to 60700 with round 6's model; the first two lines
+are a check. Five checks more in `scripts/c2_targets.py` (18). Two faults planted (a tick further; stage 0's zone)
+each fail three of them.
